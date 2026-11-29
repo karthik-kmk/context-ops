@@ -68,4 +68,7 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE contextops TO
     contextops_migrator, contextops_app, contextops_worker, contextops_maintenance;
 GRANT CREATE ON DATABASE contextops TO contextops_migrator;
+
+-- The packaged pgvector extension is untrusted and requires a superuser.
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 COMMIT;

@@ -2,7 +2,7 @@
 
 ContextOps is a planned enterprise knowledge and Gmail assistant. Employees will be able to search company documents, understand Gmail conversations, and prepare replies grounded in company knowledge. Every Gmail write will require explicit employee approval.
 
-The repository currently contains the project foundation and design documents. Application services, database migrations, and local startup are pending.
+The repository currently contains the project foundation and design documents. The FastAPI backend skeleton runs locally.
 
 ## Planned stack
 
@@ -24,3 +24,15 @@ The repository currently contains the project foundation and design documents. A
 - `docs/` holds the [business requirements](docs/BRD.md), [high-level design](docs/HLD.md), [low-level design](docs/LLD.md), [database design](docs/DATABASE.md), [API contracts](docs/API_CONTRACTS.md), and [implementation plan](docs/IMPLEMENTATION_PLAN.md).
 
 See [AGENTS.md](AGENTS.md) for engineering and review instructions.
+
+## Backend startup
+
+With Python 3.12 and uv available, run from the repository root.
+
+```powershell
+cd apps/backend
+uv sync --locked
+uv run python -m uvicorn contextops.main:app --host 127.0.0.1 --port 8000
+```
+
+Open [Swagger UI](http://127.0.0.1:8000/docs) to inspect the API.

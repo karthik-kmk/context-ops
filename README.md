@@ -36,3 +36,15 @@ uv run python -m uvicorn contextops.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open [Swagger UI](http://127.0.0.1:8000/docs) to inspect the API.
+
+## Frontend startup
+
+With Node.js 24 LTS and npm 11 available, run from the repository root.
+
+```powershell
+cd apps/web
+npm ci
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+Open [ContextOps](http://127.0.0.1:5173/). The Overview and theme control run independently of the backend.

@@ -71,11 +71,12 @@ docker compose exec valkey valkey-cli ping
 | Component | Image tag | Purpose |
 | --- | --- | --- |
 | PostgreSQL and pgvector | `pgvector/pgvector:0.8.7-pg17-bookworm` | PostgreSQL 17 with the vector extension files available |
+| Flyway | `redgate/flyway:11.20.0` | One-shot PostgreSQL migrations using the free Community tier, which requires no license key |
 | Valkey | `valkey/valkey:8.1.12-alpine` | Pinned 8.1 patch release with append-only persistence |
 | Backend | `python:3.12.16-slim-bookworm` | Exact Python 3.12 patch release on slim Debian |
 | Build tooling | `ghcr.io/astral-sh/uv:0.13.10` | Pinned uv for installing the existing lockfile |
 
-In DBeaver, connect to PostgreSQL at `127.0.0.1:5433` with database `contextops`, user `contextops_admin`, and the password from `.env`. The bootstrap user is for local administration. Stage 02 provisions the restricted application role and installs the extension through Flyway. Compose services can address PostgreSQL at `postgres:5432` and Valkey at `valkey:6379`.
+In DBeaver, connect to PostgreSQL at `127.0.0.1:5433` with database `contextops`, user `contextops_admin`, and the existing password from `.env`. Compose services can address PostgreSQL at `postgres:5432` and Valkey at `valkey:6379`.
 
 ```sql
 SELECT 1;
@@ -88,6 +89,67 @@ WHERE name = 'vector';
 Expect `contextops`, `contextops_admin`, and a `vector` row with a null `installed_version` on a fresh volume. PostgreSQL should accept connections, and Valkey should return `PONG`.
 
 Open [Swagger UI](http://127.0.0.1:8000/docs). Expect OpenAPI version metadata for ContextOps API `0.1.0` and an HTTP `404` from `curl.exe -i http://127.0.0.1:8000/nonexistent`. Use the native Vite commands above for the frontend. Ollama runs on the host when needed by later tasks.
+
+### Provision database roles and run Flyway
+
+From the repository root, open the ignored file with `notepad.exe .env`. Keep the existing `POSTGRES_PASSWORD` and add or replace the four `CONTEXTOPS_*_PASSWORD` placeholders shown in `.env.example`. Use a password manager to generate distinct values and paste them directly into the file. Use single-quoted Compose dotenv values for literal characters such as `$` and `#`. Escape an embedded single quote as `\'`. Save the file before running the commands below.
+
+```powershell
+docker compose config --quiet
+docker compose up -d --wait postgres
+docker compose run --rm db-provision
+docker compose run --rm db-provision
+docker compose run --rm flyway info
+docker compose run --rm flyway validate
+docker compose run --rm flyway migrate
+docker compose run --rm flyway info
+```
+
+Check `$LASTEXITCODE` immediately after each command. Expect 0 on success. A nonzero exit means the step failed. Resolve it before continuing. Provisioning works on an initialized volume and creates missing roles in one transaction. Repeating it preserves existing role passwords. Changing `.env` alone does not rotate a password. For explicit local rotation, open an admin session with `docker compose exec postgres psql -X -U contextops_admin -d contextops`, run `\password contextops_app` (substitute the role being rotated), and update the matching `.env` value after PostgreSQL accepts the new password. Run one-shot services again to pick up the new value.
+
+Flyway connects as `contextops_migrator`, with database-level `CREATE` to own the history schema and later migration objects. Compose automatically selects the `db-tools` profile when you name one of its services. Run Flyway before starting workloads that depend on the migrated schema. The current backend uses the bootstrap credential temporarily for its readiness-only `SELECT 1`. The database foundation tasks own runtime credential cutover and the startup gate. Dispatcher, MCP and checkpointer logins follow their service lifecycles. Extension installation is deferred to TASK-02.02.
+
+With the empty migration directory in TASK-02.01, expect `info`, `validate`, and `migrate` to exit 0. The first `migrate` initializes `flyway_history.flyway_schema_history`. It records schema creation with a null version, so a later `validate` may report one validated entry even though zero versioned migrations ran. After provisioning and migrating, run the following as the bootstrap admin in DBeaver.
+
+```sql
+SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolcanlogin
+FROM pg_roles WHERE rolname LIKE 'contextops%' ORDER BY rolname;
+
+SELECT r.rolname,
+       pg_has_role(r.rolname, 'contextops_admin', 'SET') AS can_set_admin,
+       pg_has_role(r.rolname, 'contextops_migrator', 'SET') AS can_set_migrator,
+       has_database_privilege(r.rolname, 'contextops', 'CONNECT') AS can_connect,
+       has_database_privilege(r.rolname, 'contextops', 'CREATE') AS can_create_schema,
+       has_database_privilege(r.rolname, 'contextops', 'TEMP') AS can_create_temp,
+       has_schema_privilege(r.rolname, 'public', 'USAGE') AS can_use_public,
+       has_schema_privilege(r.rolname, 'public', 'CREATE') AS can_create_in_public
+FROM pg_roles AS r
+WHERE r.rolname IN ('contextops_app', 'contextops_worker', 'contextops_maintenance');
+
+SELECT to_regclass('flyway_history.flyway_schema_history');
+-- Run if the history table exists.
+SELECT count(*) FROM flyway_history.flyway_schema_history WHERE version IS NOT NULL;
+```
+
+Expect all four provisioned logins to lack the elevated flags in the first query. For the three runtime roles, expect only `can_connect` to be true in the second query. The versioned history count should be zero.
+
+Connect as each of the three runtime roles using the credentials you set in `.env`. Run `SELECT current_user, current_database();` and expect the selected role and `contextops`. Execute each probe in its own transaction and roll back after it succeeds or fails.
+
+```sql
+BEGIN;
+CREATE SCHEMA task_02_01_probe;
+ROLLBACK;
+
+BEGIN;
+SET ROLE contextops_admin;
+ROLLBACK;
+
+BEGIN;
+SET ROLE contextops_migrator;
+ROLLBACK;
+```
+
+As each runtime role, expect permission denied for all three probes. As the migrator, the schema creation should succeed and roll back. For an additional check, run `git diff --check` and `git check-ignore .env`. Expect both to exit 0 and the second command to print only the file name.
 
 ### Verify backend health and request logs
 

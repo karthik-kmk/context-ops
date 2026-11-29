@@ -27,6 +27,39 @@ services:
       timeout: 3s
       retries: 12
 
+  db-provision:
+    profiles: ["db-tools"]
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: contextops
+      PGUSER: contextops_admin
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      CONTEXTOPS_MIGRATOR_PASSWORD: ${CONTEXTOPS_MIGRATOR_PASSWORD:-}
+      CONTEXTOPS_APP_PASSWORD: ${CONTEXTOPS_APP_PASSWORD:-}
+      CONTEXTOPS_WORKER_PASSWORD: ${CONTEXTOPS_WORKER_PASSWORD:-}
+      CONTEXTOPS_MAINTENANCE_PASSWORD: ${CONTEXTOPS_MAINTENANCE_PASSWORD:-}
+    volumes:
+      - ./database/bootstrap:/bootstrap:ro
+    entrypoint: ["psql", "-X", "-q", "-f", "/bootstrap/provision_roles.sql"]
+
+  flyway:
+    profiles: ["db-tools"]
+    image: redgate/flyway:11.20.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FLYWAY_PASSWORD: ${CONTEXTOPS_MIGRATOR_PASSWORD:-}
+    volumes:
+      - ./database/flyway.conf:/flyway/conf/contextops.conf:ro
+      - ./database/migrations:/flyway/sql:ro
+    entrypoint: ["/flyway/flyway", "-configFiles=/flyway/conf/contextops.conf"]
+    command: ["migrate"]
+
   backend:
     build:
       context: ./apps/backend

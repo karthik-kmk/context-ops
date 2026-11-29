@@ -111,7 +111,7 @@ curl.exe -i http://127.0.0.1:8000/health/ready
 
 Check `$LASTEXITCODE` immediately after each command. Expect 0 on success. A nonzero exit means the step failed. Resolve it before continuing. Provisioning works on an initialized volume and creates missing roles in one transaction. Repeating it preserves existing role passwords. Changing `.env` alone does not rotate a password. For explicit local rotation, open an admin session with `docker compose exec postgres psql -X -U contextops_admin -d contextops`, run `\password contextops_app` (substitute the role being rotated), and update the matching `.env` value after PostgreSQL accepts the new password. Run one-shot services again to pick up the new value.
 
-Flyway connects as `contextops_migrator`, with database-level `CREATE` to own the history and application schemas. Compose automatically selects the `db-tools` profile when you name one of its services. Run Flyway before starting workloads that depend on the migrated schema. The backend uses `contextops_app` for its pool and readiness-only `SELECT 1`. Worker, maintenance, dispatcher, MCP, and checkpointer runtime wiring follows their service tasks.
+Flyway connects as `contextops_migrator`, with database-level `CREATE` to own the history and application schemas. Compose selects the `db-tools` profile when you explicitly run `db-provision`. On a freshly provisioned database, `docker compose up -d --build --wait backend` starts Flyway after PostgreSQL is healthy. The backend starts only after Flyway exits successfully. Run Flyway explicitly before native backend startup. The backend uses `contextops_app` for its pool and readiness-only `SELECT 1`. Worker, maintenance, dispatcher, MCP, and checkpointer runtime wiring follows their service tasks.
 
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 
@@ -328,7 +328,7 @@ Expect the action current-version foreign key to be initially deferred. The thre
 
 ### Verify database authorization
 
-From the repository root, run the real-login harness. It provisions a fresh in-memory Compose database on a private network with no published ports, uses synthetic credentials, and removes the project on exit.
+From the repository root, run the real-login harness. It provisions a fresh Compose database on a private network with no published ports, uses synthetic credentials, and removes the disposable project and its database volume on exit.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_security.ps1
@@ -384,6 +384,31 @@ UPDATE audit.events SET metadata = '{}'::jsonb WHERE false;
 ```
 
 Expect a null user ID, zero documents, zero credential rows, and permission denied for each of the last three statements. Trusted backend code sets the identity GUCs transaction-locally after verification. The GUCs do not independently authenticate SQL issued by a trusted database login.
+
+### Verify Stage 02
+
+From the repository root, with Docker Desktop in Linux container mode and registry and PyPI access for builds and the pinned checkpoint probe, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -StageVerification
+```
+
+Expect exit 0. The disposable project runs bootstrap, V001–V014, Flyway validation and repeat migration, the eight SQL suites, real-login security checks, both agent contention scenarios, the pinned synchronous checkpoint saver, and the backend test and static checks. Expect the rollback scenario to permit a retry and the commit scenario to report SQLSTATE `23505` from the active-execution index. A terminal execution permits a new execution. The harness forces a Flyway validation failure and checks that the backend stays stopped, then restores the valid configuration and checks successful startup. It also verifies backend role isolation and readiness recovery through a disposable PostgreSQL outage, and removes its own database volume when it finishes.
+
+For the existing local stack, run only the following checks. Expect Flyway to report V001–V014 successful and repeat migrate to be a no-op.
+
+```powershell
+docker compose run --rm flyway info
+docker compose run --rm flyway validate
+docker compose run --rm flyway migrate
+curl.exe -i http://127.0.0.1:8000/health/live
+curl.exe -i http://127.0.0.1:8000/health/ready
+git diff --check
+git check-ignore .env
+git ls-files .env
+```
+
+Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables, 77 policies, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
 
 ### Verify the restricted database runtime
 

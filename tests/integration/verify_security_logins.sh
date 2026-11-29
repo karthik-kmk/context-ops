@@ -18,6 +18,15 @@ role_psql() (
 role_psql admin <<'SQL'
 DO $$
 BEGIN
+    IF (SELECT count(*) FROM pg_namespace
+        WHERE nspname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints','flyway_history')
+          AND pg_get_userbyid(nspowner) = 'contextops_migrator') <> 9 THEN
+        RAISE EXCEPTION 'Unexpected schema ownership';
+    END IF;
+    IF (SELECT count(*) FROM pg_policies
+        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 77 THEN
+        RAISE EXCEPTION 'Unexpected application policy count';
+    END IF;
     IF (SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')
           AND c.relkind = 'r' AND c.relname <> 'checkpoint_migrations'

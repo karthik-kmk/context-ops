@@ -1,3 +1,8 @@
+param(
+    [switch]$StageVerification,
+    [switch]$SecurityOnly
+)
+
 $ErrorActionPreference = 'Stop'
 
 $project = 'contextops-transactions-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -14,12 +19,17 @@ services:
   backend:
     ports: !reset []
   backend-dev:
+    volumes:
+      - ./tests/integration:/verification:ro
     environment:
       CONTEXTOPS_ENV: test
       CONTEXTOPS_DATABASE_INTEGRATION: "1"
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       CONTEXTOPS_APP_PASSWORD: ${CONTEXTOPS_APP_PASSWORD:?Set a disposable app password}
+  db-provision:
+    volumes:
+      - ./tests/integration:/verification:ro
 '@
 
 function Invoke-TransactionCompose {
@@ -61,15 +71,84 @@ try {
         [Environment]::SetEnvironmentVariable($key, [guid]::NewGuid().ToString('N'), 'Process')
     }
     Invoke-TransactionCompose config --quiet
-    Invoke-TransactionCompose up -d --wait postgres valkey
+    Invoke-TransactionCompose up -d --wait postgres
+    if (-not $SecurityOnly) { Invoke-TransactionCompose up -d --wait valkey }
     Invoke-TransactionCompose run --rm db-provision
     Invoke-TransactionCompose run --rm flyway migrate
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info
-    Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -f /verification/seed_security_disposable.sql
+    if ($StageVerification -or $SecurityOnly) {
+        Invoke-TransactionCompose run --rm db-provision
+        Invoke-TransactionCompose run --rm flyway migrate
+        $suites = @(
+            'verify_identity_migrations.sql', 'verify_knowledge_migration.sql', 'verify_agent_migration.sql',
+            'verify_integrations_migration.sql', 'verify_actions_migration.sql', 'verify_infra_audit_migrations.sql',
+            'verify_checkpoints_migration.sql', 'verify_constraints_and_indexes.sql'
+        )
+        foreach ($suite in $suites) {
+            Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -f "/verification/$suite"
+        }
+        Invoke-TransactionCompose exec -T postgres sh -c "tr -d '\r' < /verification/verify_agent_concurrency.sh | sh"
+        Invoke-TransactionCompose run --rm -T --no-deps --entrypoint sh db-provision -c "tr -d '\r' < /verification/verify_security_logins.sh | sh"
+    } else {
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -f /verification/seed_security_disposable.sql
+    }
+    if ($SecurityOnly) { return }
+
     Invoke-TransactionCompose --profile dev build backend-dev backend
+    if ($StageVerification) {
+        # Only these disposable compatibility probes get the synthetic bootstrap login.
+        $originalPgPassword = [Environment]::GetEnvironmentVariable('PGPASSWORD', 'Process')
+        try {
+            $env:PGPASSWORD = $env:POSTGRES_PASSWORD
+            $probeEnvironment = @('-e', 'PGPASSWORD', '-e', 'PGHOST=postgres',
+                                  '-e', 'PGDATABASE=contextops', '-e', 'PGUSER=contextops_admin')
+            Invoke-TransactionCompose --profile dev run --rm --no-deps @probeEnvironment backend-dev python /verification/verify_agent_commit_conflict.py
+            Invoke-TransactionCompose --profile dev run --rm --no-deps @probeEnvironment -e LANGGRAPH_STRICT_MSGPACK=true --entrypoint sh backend-dev -c 'uv pip install --target /tmp/checkpointer langgraph-checkpoint-postgres==3.2.1 && PYTHONPATH=/tmp/checkpointer python /verification/verify_checkpoint_package.py'
+        } finally {
+            [Environment]::SetEnvironmentVariable('PGPASSWORD', $originalPgPassword, 'Process')
+        }
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check . /verification/verify_agent_commit_conflict.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check . /verification/verify_agent_commit_conflict.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check
+    }
     Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev pytest
+    if ($StageVerification) {
+        $normalOverride = $override
+        try {
+            # Force validation to reject the already-applied migrations as unresolved.
+            $override += @'
+
+  flyway:
+    command: ["-locations=filesystem:/missing-stage-verification-migrations", "-ignoreMigrationPatterns=", "migrate"]
+'@
+            $override | docker compose -p $project -f compose.yaml -f - up -d --wait --wait-timeout 60 backend
+            if ($LASTEXITCODE -eq 0) { throw 'Backend startup unexpectedly passed the failing Flyway gate.' }
+            $failedFlyway = Invoke-TransactionCompose ps -a -q flyway
+            $flywayState = docker inspect --format '{{ .State.Status }} {{ .State.ExitCode }}' $failedFlyway
+            if ($LASTEXITCODE -ne 0 -or "$flywayState" -notmatch '^exited [1-9][0-9]*$') {
+                throw 'Expected Flyway to exit unsuccessfully.'
+            }
+            $failureLog = Invoke-TransactionCompose logs --no-color flyway
+            if (($failureLog -join "`n") -notmatch 'Detected applied migration not resolved locally') {
+                throw 'Expected failure from Flyway validation of unresolved migrations.'
+            }
+            if (Invoke-TransactionCompose ps --status running -q backend) {
+                throw 'Backend ran despite Flyway failure.'
+            }
+            'Flyway validation failure prevented backend startup'
+        } finally {
+            $override = $normalOverride
+        }
+    }
     Invoke-TransactionCompose up -d --wait backend
+    $completedFlyway = Invoke-TransactionCompose ps -a -q flyway
+    $flywayState = docker inspect --format '{{ .State.Status }} {{ .State.ExitCode }}' $completedFlyway
+    if ($LASTEXITCODE -ne 0 -or "$flywayState" -ne 'exited 0') {
+        throw 'Expected the Flyway startup gate to complete successfully.'
+    }
+    'Flyway startup gate completed successfully'
 
     $backendId = Invoke-TransactionCompose ps -q backend
     $backendStarted = docker inspect --format '{{ .State.StartedAt }}' $backendId

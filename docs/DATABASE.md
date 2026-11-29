@@ -162,6 +162,20 @@ erDiagram
 - ENABLE and FORCE RLS on tenant business tables; separate SELECT/INSERT/UPDATE/DELETE USING/WITH CHECK. Require active tenant/employee and ownership. Company docs readable by active employees, managed by admins; private docs and all employee chats, Gmail and actions owner only even against admins. Child policies enforce parent visibility and ownership; staged ingestion access narrowly scoped. Deleted resources hidden. Citations do not confer source access. Identity directory admin scoped; ordinary profile reads exclude password/session hashes. Audit admin sanitized views only. Internal jobs, credentials, checkpoints and grants not exposed through employee APIs. Checkpointer access mediated by authorized execution ID; service role isolated.
 - Cross-tenant composite FKs, partial unique active execution/ingestion/attempt indexes, exact approval binding and explicit repository predicates complement RLS. Runtime context is transaction-local to avoid pool leakage. System maintenance uses restricted functions/policies rather than impersonation.
 
+### V012–V014 access matrix
+
+| Login | Database access |
+|---|---|
+| `contextops_app` | Own profile and sessions, tenant administrator directory management, authorized document and conversation operations, owned integration/action data, transaction-scoped enqueue, and audit inserts. Tenant admins read the sanitized audit view. The login lookup and session resolver are the only pre-authentication reads. |
+| `contextops_worker` | Active job-owner context, authorized staged ingestion and execution, owned integration/action operations, and global system-maintenance job rows. A narrow lookup by job ID returns the persisted owner and routing fields before context setup. Job fencing and transition validation belong to the runtime. |
+| `contextops_maintenance` | One-time initial administrator bootstrap and bounded expiry functions for sessions, OAuth state, and the replay ledger. No direct business table access. |
+
+NOLOGIN owners hold the minimum privileges for pre-authentication, job lookup, expiry operations, soft deletion, and the sanitized audit view. Only the migrator can assume those owners for DDL. Initial administrator bootstrap uses READ COMMITTED and serializes empty-database initialization. Soft-delete functions keep deleted rows hidden from ordinary access. The audit view omits free-form metadata, whose allowlist remains a producer responsibility.
+
+App and worker credential privileges are limited by active owner context and reserved for trusted backend operations. API handlers must keep encrypted credential fields and password hashes out of user responses. App retrieval policies expose active READY chunks only. Worker staging policies additionally permit managed PENDING and PROCESSING chunks, so worker retrieval queries must apply the active READY predicates explicitly, in both branches. Custom GUCs are set by trusted application code after authentication or authoritative job resolution. They are not authentication against arbitrary SQL executed as a trusted login.
+
+The dispatcher, MCP, and checkpointer logins and grants follow their respective service tasks. Checkpoint data tables are forced with no runtime policy yet. Cross-tenant recovery transitions, audit retention, and scoped administrator revocation of another employee's sessions remain runtime implementation work.
+
 ## 10. Retention defaults
 
 | Data | Retention / cleanup |

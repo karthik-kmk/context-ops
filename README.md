@@ -147,7 +147,7 @@ SELECT count(*) FROM identity.users;
 SELECT count(*) FROM identity.sessions;
 ```
 
-Expect all four provisioned logins to lack the elevated flags in the first query. For the three runtime roles, expect only `can_connect` to be true in the second query. Expect vector 0.8.7 on a fresh instance, eight application schemas owned by `contextops_migrator`, three identity tables, eleven successful versioned migrations, and zero rows in the identity tables before seeding.
+Expect all four provisioned logins to lack the elevated flags in the first query. All runtime roles should have `can_connect`. After V014, app and worker should also have `can_use_public` for the scoped vector functions. All remaining privileges in the second query should be false. Expect vector 0.8.7 on a fresh instance, eight application schemas owned by `contextops_migrator`, three identity tables, fourteen successful versioned migrations, and zero rows in the identity tables before seeding.
 
 Connect as each of the three runtime roles using the credentials you set in `.env`. Run `SELECT current_user, current_database();` and expect the selected role and `contextops`. Execute each probe in its own transaction and roll back after it succeeds or fails.
 
@@ -167,7 +167,7 @@ ROLLBACK;
 
 As each runtime role, expect permission denied for all three probes. As the migrator, the schema creation should succeed and roll back. For an additional check, run `git diff --check` and `git check-ignore .env`. Expect both to exit 0 and the second command to print only the file name.
 
-As `contextops_app`, run `SELECT * FROM identity.users;` separately and expect permission denied. Runtime identity grants are added by a later migration.
+As `contextops_app`, run `SELECT * FROM identity.users;` separately and expect permission denied because the password hash column is restricted.
 
 Run the rollback-only identity constraint checks from PowerShell after migrating.
 
@@ -201,7 +201,7 @@ SELECT count(*) FROM knowledge.document_versions;
 SELECT count(*) FROM knowledge.document_chunks;
 ```
 
-Expect `vector(384)` and a stored generated `tsvector` (`attgenerated = 's'`). On a database with no uploaded documents, expect all three counts to be zero. As `contextops_app`, expect `SELECT * FROM knowledge.documents;` to fail with permission denied. V010 adds the circular foreign key from the active-version pointer to its document's version. V011 owns secondary indexes.
+Expect `vector(384)` and a stored generated `tsvector` (`attgenerated = 's'`). On a database with no uploaded documents, expect all three counts to be zero. As `contextops_app` after V014, expect `SELECT * FROM knowledge.documents;` to return no rows without trusted context. V010 adds the circular foreign key from the active-version pointer to its document's version. V011 owns secondary indexes.
 
 ### Verify the agent migration
 
@@ -231,7 +231,7 @@ SELECT indexdef FROM pg_indexes
 WHERE schemaname = 'agent' AND indexname = 'uq_executions_active_conversation';
 ```
 
-Expect five tables, zero rows in each on a fresh database, and a partial unique index covering `QUEUED`, `RUNNING`, `AWAITING_APPROVAL`, and `AWAITING_ACTION`. As `contextops_app`, expect `SELECT * FROM agent.conversations;` to fail with permission denied. V010 adds the circular message-to-execution foreign key on `(tenant_id, user_id, conversation_id, execution_id)` and constraints from tables introduced by later migrations.
+Expect five tables, zero rows in each on a fresh database, and a partial unique index covering `QUEUED`, `RUNNING`, `AWAITING_APPROVAL`, and `AWAITING_ACTION`. As `contextops_app` after V014, expect `SELECT * FROM agent.conversations;` to return no rows without trusted context. V010 adds the circular message-to-execution foreign key on `(tenant_id, user_id, conversation_id, execution_id)` and constraints from tables introduced by later migrations.
 
 ### Verify integrations and actions migrations
 
@@ -264,7 +264,7 @@ SELECT count(*) FROM actions.action_approvals;
 SELECT count(*) FROM actions.action_attempts;
 ```
 
-As `contextops_app`, run `SELECT * FROM integrations.credentials;` and `SELECT * FROM actions.actions;` separately. Expect permission denied for both and HTTP 200 from the readiness command above. The deferred foreign keys and application responsibilities are listed in the [database design](docs/DATABASE.md#6-actions-4-tables).
+As `contextops_app` after V014, run `SELECT * FROM integrations.credentials;` and `SELECT * FROM actions.actions;` separately. Expect zero rows without trusted context and HTTP 200 from the readiness command above. The deferred foreign keys and application responsibilities are listed in the [database design](docs/DATABASE.md#6-actions-4-tables).
 
 ### Verify infrastructure, audit, and checkpoint migrations
 
@@ -293,7 +293,7 @@ SELECT count(*) FROM audit.events;
 SELECT v FROM checkpoints.checkpoint_migrations ORDER BY v;
 ```
 
-Expect zero rows in the three business tables and bookkeeping versions 0–9. The checkpoint schema contains `checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, and `checkpoint_writes` for the pinned PostgreSQL saver version 3.2.1. As `contextops_app`, run `SELECT * FROM infra.jobs;` and `SELECT * FROM audit.events;` separately and expect permission denied. The [package round-trip probe](tests/integration/verify_checkpoint_package.py) runs against an already-migrated disposable database using the pinned package and does not run saver setup.
+Expect zero rows in the three business tables and bookkeeping versions 0–9. The checkpoint schema contains `checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, and `checkpoint_writes` for the pinned PostgreSQL saver version 3.2.1. As `contextops_app` after V014, expect `SELECT * FROM infra.jobs;` to return no rows without trusted context and `SELECT * FROM audit.events;` to be denied. The [package round-trip probe](tests/integration/verify_checkpoint_package.py) runs against a disposable database using the pinned package and does not run saver setup.
 
 ### Verify cross-table constraints and indexes
 
@@ -321,7 +321,66 @@ WHERE schemaname IN ('identity', 'knowledge', 'agent', 'integrations', 'actions'
 ORDER BY 1, 2, 3;
 ```
 
-Expect the action current-version foreign key to be initially deferred. The three optional references are checked immediately when set. Clear optional pointers before deleting their referenced rows. The knowledge search index uses GIN on `search_vector`. The SQL suite forces the deferred check and inspects index keys, sort order, methods, and predicates. As `contextops_app`, expect `SELECT * FROM knowledge.documents;` to fail with permission denied.
+Expect the action current-version foreign key to be initially deferred. The three optional references are checked immediately when set. Clear optional pointers before deleting their referenced rows. The knowledge search index uses GIN on `search_vector`. The SQL suite forces the deferred check and inspects index keys, sort order, methods, and predicates.
+
+### Verify database authorization
+
+From the repository root, run the real-login harness. It provisions a fresh in-memory Compose database on a private network with no published ports, uses synthetic credentials, and removes the project on exit.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_security.ps1
+```
+
+Expect exit 0 and passing app, worker, and maintenance probes. The harness also runs the older SQL suites and concurrency probe. Its shared synthetic fixtures live only in the disposable database. Mutating authorization tests roll back.
+
+After an approved local upgrade, run the following from the repository root. Rerun provisioning first to create the non-login function owners and set the pgvector privileges required by V014.
+
+```powershell
+docker compose run --rm db-provision
+docker compose run --rm flyway migrate
+docker compose run --rm flyway validate
+docker compose run --rm flyway info
+docker compose run --rm flyway migrate
+curl.exe -i http://127.0.0.1:8000/health/ready
+```
+
+Expect V001–V014 to show success, a no-op repeat migrate, and HTTP 200. In DBeaver, connect as `contextops_admin` to `127.0.0.1:5433` and inspect the catalog.
+
+```sql
+SELECT n.nspname, c.relname, c.relrowsecurity, c.relforcerowsecurity
+FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+WHERE n.nspname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')
+  AND c.relkind = 'r' ORDER BY 1, 2;
+
+SELECT schemaname, tablename, policyname, roles, cmd, qual, with_check
+FROM pg_policies ORDER BY 1, 2, 3;
+
+SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb
+FROM pg_roles WHERE rolname IN ('contextops_app','contextops_worker','contextops_maintenance');
+
+SELECT grantee, table_schema, table_name, privilege_type
+FROM information_schema.role_table_grants
+WHERE grantee IN ('contextops_app','contextops_worker','contextops_maintenance')
+ORDER BY 1, 2, 3, 4;
+
+SELECT grantee, table_schema, table_name, column_name, privilege_type
+FROM information_schema.role_column_grants
+WHERE grantee IN ('contextops_app','contextops_worker','contextops_maintenance')
+ORDER BY 1, 2, 3, 4, 5;
+```
+
+Expect both RLS flags on the 25 protected tables. The checkpoint migration bookkeeping table is outside RLS and has no runtime grants. Expect no elevated flags for the three runtime logins. Connect in a separate DBeaver session as `contextops_app` with its local password. Run these statements individually without setting authorization context.
+
+```sql
+SELECT identity.current_user_id();
+SELECT count(*) FROM knowledge.documents;
+SELECT count(*) FROM integrations.credentials;
+SELECT password_hash FROM identity.users;
+SELECT * FROM checkpoints.checkpoints;
+UPDATE audit.events SET metadata = '{}'::jsonb WHERE false;
+```
+
+Expect a null user ID, zero documents, zero credential rows, and permission denied for each of the last three statements. Trusted backend code sets the identity GUCs transaction-locally after verification. The GUCs do not independently authenticate SQL issued by a trusted database login.
 
 ### Verify backend health and request logs
 

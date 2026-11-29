@@ -41,14 +41,36 @@ SELECT pg_advisory_xact_lock(1129270868, 1) AS provision_lock
 \gset
 
 DO $$
+DECLARE
+    function_owner NAME;
+    function_owners CONSTANT NAME[] := ARRAY[
+        'contextops_identity_definer', 'contextops_job_definer', 'contextops_retention_definer',
+        'contextops_lifecycle_definer', 'contextops_audit_reader'
+    ]::name[];
 BEGIN
     IF EXISTS (
         SELECT 1 FROM pg_auth_members AS membership
         JOIN pg_roles AS role ON role.oid = membership.member
-        JOIN provision_credentials AS credentials ON credentials.role_name = role.rolname
+        JOIN pg_roles AS granted_role ON granted_role.oid = membership.roleid
+        WHERE (
+            role.rolname IN (SELECT role_name FROM provision_credentials)
+            AND NOT (role.rolname = 'contextops_migrator' AND granted_role.rolname = ANY(function_owners)
+                     AND NOT membership.inherit_option AND NOT membership.admin_option AND membership.set_option)
+        ) OR role.rolname = ANY(function_owners)
+          OR (granted_role.rolname = ANY(function_owners) AND role.rolname <> 'contextops_migrator')
     ) THEN
         RAISE EXCEPTION 'A provisioned role already has memberships. Review them before provisioning.';
     END IF;
+
+    FOREACH function_owner IN ARRAY function_owners LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = function_owner) THEN
+            EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT', function_owner);
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = function_owner
+            AND (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)) THEN
+            RAISE EXCEPTION 'A function owner has unexpected role capabilities';
+        END IF;
+    END LOOP;
 END $$;
 
 SELECT format('CREATE ROLE %I PASSWORD %L', credentials.role_name, credentials.password)
@@ -68,8 +90,36 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE contextops TO
     contextops_migrator, contextops_app, contextops_worker, contextops_maintenance;
 GRANT CREATE ON DATABASE contextops TO contextops_migrator;
+GRANT contextops_identity_definer, contextops_job_definer, contextops_retention_definer,
+      contextops_lifecycle_definer, contextops_audit_reader
+TO contextops_migrator WITH INHERIT FALSE, SET TRUE;
 
 -- The packaged pgvector extension is untrusted and requires a superuser.
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
-GRANT USAGE ON SCHEMA public TO contextops_migrator;
+
+-- Allow Flyway to grant only the pgvector surface needed by app and ingestion.
+DO $$
+DECLARE
+    extension_function regprocedure;
+BEGIN
+    FOR extension_function IN
+        SELECT dependency.objid::regprocedure
+        FROM pg_catalog.pg_depend AS dependency
+        JOIN pg_catalog.pg_extension AS extension ON extension.oid = dependency.refobjid
+        WHERE dependency.classid = 'pg_catalog.pg_proc'::regclass
+          AND dependency.refclassid = 'pg_catalog.pg_extension'::regclass
+          AND dependency.deptype = 'e' AND extension.extname = 'vector'
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', extension_function);
+    END LOOP;
+END $$;
+
+REVOKE USAGE ON TYPE public.vector FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO contextops_migrator WITH GRANT OPTION;
+GRANT USAGE ON TYPE public.vector TO contextops_migrator WITH GRANT OPTION;
+GRANT EXECUTE ON FUNCTION public.cosine_distance(public.vector, public.vector),
+    public.vector(public.vector, integer, boolean), public.array_to_vector(real[], integer, boolean),
+    public.vector_in(cstring, oid, integer), public.vector_out(public.vector),
+    public.vector_recv(internal, oid, integer), public.vector_send(public.vector)
+TO contextops_migrator WITH GRANT OPTION;
 COMMIT;

@@ -1,0 +1,146 @@
+#!/bin/sh
+set -eu
+
+role_psql() (
+    identity_role=$1
+    shift
+    case "$identity_role" in
+        admin) ;;
+        app) export PGPASSWORD=$CONTEXTOPS_APP_PASSWORD PGUSER=contextops_app ;;
+        worker) export PGPASSWORD=$CONTEXTOPS_WORKER_PASSWORD PGUSER=contextops_worker ;;
+        maintenance) export PGPASSWORD=$CONTEXTOPS_MAINTENANCE_PASSWORD PGUSER=contextops_maintenance ;;
+        *) exit 1 ;;
+    esac
+    psql -X -w -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse "$@"
+)
+
+# This script is called only by the disposable Compose harness.
+role_psql admin <<'SQL'
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')
+          AND c.relkind = 'r' AND c.relname <> 'checkpoint_migrations'
+          AND c.relrowsecurity AND c.relforcerowsecurity) <> 25 THEN
+        RAISE EXCEPTION 'Unexpected ENABLE/FORCE RLS table coverage';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_roles AS r
+        WHERE r.rolname IN ('contextops_app', 'contextops_worker', 'contextops_maintenance')
+          AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
+               OR pg_has_role(r.rolname, 'contextops_migrator', 'SET')
+               OR pg_has_role(r.rolname, 'contextops_admin', 'SET')
+               OR has_database_privilege(r.rolname, current_database(), 'CREATE'))
+    ) THEN RAISE EXCEPTION 'A runtime role has elevated privileges'; END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+        CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) AS acl
+        WHERE n.nspname IN ('identity','knowledge','agent','integrations','infra','public')
+          AND acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+    ) THEN RAISE EXCEPTION 'PUBLIC can execute an application or vector function'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'knowledge'
+        AND tablename = 'document_chunks' AND policyname = 'chunks_retrieval_read' AND cmd = 'SELECT')
+        OR NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'knowledge'
+        AND tablename = 'document_chunks' AND policyname = 'document_chunks_staged_insert'
+        AND cmd = 'INSERT' AND with_check IS NOT NULL) THEN
+        RAISE EXCEPTION 'Missing expected retrieval and staging policies';
+    END IF;
+END $$;
+SQL
+
+role_psql maintenance <<'SQL'
+BEGIN;
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM identity.bootstrap_admin(
+        'Disposable bootstrap', 'disposable-bootstrap', 'bootstrap@example.invalid', 'Fixture',
+        '$argon2id$synthetic-fixture')) <> 1 THEN
+        RAISE EXCEPTION 'Empty database bootstrap failed';
+    END IF;
+    IF EXISTS (SELECT 1 FROM identity.bootstrap_admin('Repeated', 'repeat', 'repeat@example.invalid',
+                                                     'Fixture', '$argon2id$synthetic-fixture')) THEN
+        RAISE EXCEPTION 'Repeated bootstrap created another admin';
+    END IF;
+END $$;
+ROLLBACK;
+SQL
+
+role_psql admin -f /verification/seed_security_disposable.sql
+role_psql app -f /verification/verify_security_app.sql
+echo 'App context, retrieval, ownership, pre-authentication and audit probes passed'
+
+role_psql worker <<'SQL'
+BEGIN;
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM infra.jobs) <> 1
+        OR NOT EXISTS (SELECT 1 FROM infra.jobs WHERE id = '00000000-0000-0000-0000-000000000611')
+        OR (SELECT owner_user_id FROM infra.lookup_job_owner('00000000-0000-0000-0000-000000000610')) IS DISTINCT FROM '00000000-0000-0000-0000-000000000012'::uuid
+        OR (SELECT count(*) FROM infra.lookup_job_owner('00000000-0000-0000-0000-000000000611')) <> 1 THEN
+        RAISE EXCEPTION 'Global jobs or narrow job-owner lookup failed';
+    END IF;
+    UPDATE infra.jobs SET status = 'RUNNING', attempt_count = 1,
+        claim_token = gen_random_uuid(), lease_expires_at = now() + interval '1 minute'
+    WHERE id = '00000000-0000-0000-0000-000000000611';
+    IF NOT FOUND THEN RAISE EXCEPTION 'Worker could not update global job'; END IF;
+    INSERT INTO infra.outbox_events (job_id, event_type, aggregate_type, aggregate_id, payload, available_at)
+    VALUES ('00000000-0000-0000-0000-000000000611', 'job.queued', 'job', '00000000-0000-0000-0000-000000000611',
+            jsonb_build_object('schema_version', 1, 'job_id', '00000000-0000-0000-0000-000000000611'::uuid), now());
+    PERFORM set_config('app.tenant_id', '00000000-0000-0000-0000-000000000001', true);
+    PERFORM set_config('app.user_id', '00000000-0000-0000-0000-000000000012', true);
+    IF (SELECT count(*) FROM infra.jobs) <> 2
+        OR (SELECT count(*) FROM knowledge.document_chunks WHERE document_version_id = '00000000-0000-0000-0000-000000000206') <> 1
+        OR (SELECT count(*) FROM integrations.credentials) <> 1
+        OR EXISTS (SELECT 1 FROM knowledge.document_chunks WHERE document_version_id = '00000000-0000-0000-0000-000000000207') THEN
+        RAISE EXCEPTION 'Worker staging or scoped credential access failed';
+    END IF;
+    INSERT INTO knowledge.document_chunks (tenant_id, document_id, document_version_id, position, content,
+        section_path, section_heading, page_references, token_count, embedding_input_token_count, content_hash, embedding)
+    SELECT tenant_id, document_id, document_version_id, 1, content, section_path, section_heading, page_references,
+        token_count, embedding_input_token_count, content_hash, array_fill(1::real, ARRAY[384])::public.vector
+    FROM knowledge.document_chunks WHERE document_version_id = '00000000-0000-0000-0000-000000000206' AND position = 0;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Worker could not insert staged chunk'; END IF;
+    DELETE FROM knowledge.document_chunks WHERE document_version_id = '00000000-0000-0000-0000-000000000206' AND position = 1;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Worker could not delete staged chunk'; END IF;
+    DELETE FROM knowledge.document_chunks WHERE document_version_id = '00000000-0000-0000-0000-000000000202';
+    IF FOUND THEN RAISE EXCEPTION 'Worker could delete active chunk'; END IF;
+    BEGIN
+        PERFORM count(*) FROM checkpoints.checkpoints;
+        RAISE EXCEPTION 'Worker could read checkpoints';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+ROLLBACK;
+SQL
+echo 'Worker scoped ingestion, credentials, jobs and global outbox probes passed'
+
+role_psql maintenance <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+    forbidden_query text;
+BEGIN
+    IF identity.purge_expired_sessions() <> 0 THEN
+        RAISE EXCEPTION 'Session still referenced by OAuth should be retained';
+    END IF;
+    IF integrations.purge_expired_oauth_states() <> 1
+        OR identity.purge_expired_sessions() <> 1
+        OR integrations.purge_expired_grants() <> 1
+        OR identity.purge_expired_sessions() <> 0 THEN
+        RAISE EXCEPTION 'Maintenance expiry operations were incorrect';
+    END IF;
+    FOREACH forbidden_query IN ARRAY ARRAY[
+        'SELECT * FROM infra.jobs', 'SELECT * FROM integrations.credentials', 'SELECT * FROM identity.sessions',
+        'SELECT * FROM checkpoints.checkpoints', 'UPDATE audit.events SET metadata = ''{}''',
+        'SET ROLE contextops_retention_definer', 'SELECT identity.lookup_login_user(NULL,NULL)'
+    ] LOOP
+        BEGIN
+            EXECUTE forbidden_query;
+            RAISE EXCEPTION 'Expected maintenance permission denial for %', forbidden_query;
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;
+    END LOOP;
+END $$;
+ROLLBACK;
+SQL
+echo 'Maintenance bootstrap, bounded expiry and read denial probes passed'

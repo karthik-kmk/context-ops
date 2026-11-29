@@ -185,6 +185,9 @@ def test_concurrent_requests_isolate_and_clear_context(
         ("POSTGRES_PORT", "65536"),
         ("POSTGRES_HOST", "postgresql://user:private-password@host"),
         ("POSTGRES_DB", "invalid name"),
+        ("POSTGRES_USER", "contextops_admin"),
+        ("POSTGRES_POOL_SIZE", "0"),
+        ("POSTGRES_MAX_OVERFLOW", "-1"),
         ("VALKEY_HOST", "redis://valkey"),
         ("VALKEY_PORT", "0"),
         ("READINESS_TIMEOUT_SECONDS", "0"),
@@ -201,10 +204,21 @@ def test_settings_validate_environment_values(
 
 
 def test_settings_mask_postgres_password(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("POSTGRES_PASSWORD", "private-password")
+    monkeypatch.setenv("CONTEXTOPS_APP_PASSWORD", "private-password")
     monkeypatch.setenv("POSTGRES_PORT", "5433")
     settings = Settings(_env_file=None)
     assert settings.postgres_port == 5433
     assert settings.postgres_password is not None
     assert "private-password" not in repr(settings)
     assert "private-password" not in settings.model_dump_json()
+
+
+def test_backend_ignores_bootstrap_postgres_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CONTEXTOPS_APP_PASSWORD", raising=False)
+    monkeypatch.setenv("POSTGRES_PASSWORD", "bootstrap-secret")
+
+    settings = Settings(_env_file=None)
+    assert settings.postgres_user == "contextops_app"
+    assert settings.postgres_password is None

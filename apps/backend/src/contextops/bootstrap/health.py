@@ -4,9 +4,10 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
 
-from psycopg import AsyncConnection
 from pydantic import BaseModel
 from redis.asyncio import Redis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from contextops.shared.config import Settings
 
@@ -55,23 +56,16 @@ class ReadinessProbes:
 
 @asynccontextmanager
 async def open_readiness_probes(
-    settings: Settings, postgres_probe: Probe | None, valkey_probe: Probe | None
+    settings: Settings,
+    engine: AsyncEngine | None,
+    postgres_probe: Probe | None,
+    valkey_probe: Probe | None,
 ) -> AsyncIterator[ReadinessProbes]:
     async def select_one() -> bool:
-        password = settings.postgres_password
-        if password is None:
+        if engine is None:
             return False
-        connection = await AsyncConnection.connect(
-            host=settings.postgres_host,
-            port=settings.postgres_port,
-            dbname=settings.postgres_db,
-            user=settings.postgres_user,
-            password=password.get_secret_value(),
-            autocommit=True,
-        )
-        async with connection:
-            cursor = await connection.execute("SELECT 1")
-            return await cursor.fetchone() == (1,)
+        async with engine.connect() as connection:
+            return bool(await connection.scalar(text("SELECT 1")) == 1)
 
     async with AsyncExitStack() as resources:
         valkey = None

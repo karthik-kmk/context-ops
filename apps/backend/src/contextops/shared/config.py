@@ -31,8 +31,14 @@ class Settings(BaseSettings):
     postgres_host: Host = "127.0.0.1"
     postgres_port: Port = 5433
     postgres_db: PostgresIdentifier = "contextops"
-    postgres_user: PostgresIdentifier = "contextops_admin"
-    postgres_password: SecretStr | None = Field(default=None, repr=False)
+    postgres_user: Literal["contextops_app"] = "contextops_app"
+    postgres_password: SecretStr | None = Field(
+        default=None, repr=False, validation_alias="CONTEXTOPS_APP_PASSWORD"
+    )
+    postgres_pool_size: Annotated[int, Field(ge=1, le=50)] = 5
+    postgres_max_overflow: Annotated[int, Field(ge=0, le=50)] = 5
+    postgres_pool_timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 5
+    postgres_statement_timeout_ms: Annotated[int, Field(ge=100, le=120_000)] = 15_000
     valkey_host: Host | None = None
     valkey_port: Port = 6379
     readiness_timeout_seconds: Annotated[float, Field(ge=0.05, le=5)] = 1.0

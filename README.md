@@ -27,14 +27,16 @@ See [AGENTS.md](AGENTS.md) for engineering and review instructions.
 
 ## Backend startup
 
-With Python 3.12 and uv available, run from the repository root so settings can read the root `.env`. Environment variables override that file. Use a free local port for native startup if the Compose backend is running.
+Complete database provisioning and Flyway migration below before first startup. With Python 3.12 and uv available, run from the repository root so settings can read the root `.env`. Environment variables override that file. Use a free local port for native startup if the Compose backend is running.
 
 ```powershell
 uv sync --project apps/backend --locked
 uv run --project apps/backend python -m uvicorn contextops.main:app --host 127.0.0.1 --port 8000 --no-access-log --loop asyncio:SelectorEventLoop
 ```
 
-Settings accept `CONTEXTOPS_ENV` (`local`, `test`, or `production`), uppercase `LOG_LEVEL`, and `READINESS_TIMEOUT_SECONDS` (0.05 to 5, default 1). PostgreSQL defaults to the IPv4 loopback address `127.0.0.1:5433` with database `contextops` and the local bootstrap user `contextops_admin`. Its probe requires `POSTGRES_PASSWORD`. To override the address and identity, set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, and `POSTGRES_USER`. The native Valkey probe is unavailable by default because Valkey has no host port. Compose supplies `VALKEY_HOST=valkey`, `VALKEY_PORT=6379`, and `POSTGRES_HOST=postgres` with `POSTGRES_PORT=5432`. Use Compose to verify both dependencies together.
+Settings accept `CONTEXTOPS_ENV` (`local`, `test`, or `production`), uppercase `LOG_LEVEL`, and `READINESS_TIMEOUT_SECONDS` (0.05 to 5, default 1). The backend uses `contextops_app` and `CONTEXTOPS_APP_PASSWORD`. PostgreSQL defaults to `127.0.0.1:5433` and database `contextops`. Set `POSTGRES_HOST`, `POSTGRES_PORT`, or `POSTGRES_DB` to override the address. The native Valkey probe is unavailable by default because Valkey has no host port. Compose supplies `VALKEY_HOST=valkey`, `VALKEY_PORT=6379`, and `POSTGRES_HOST=postgres` with `POSTGRES_PORT=5432`. Use Compose to verify both dependencies together.
+
+The API pool defaults to 5 connections plus 5 overflow. Configure `POSTGRES_POOL_SIZE`, `POSTGRES_MAX_OVERFLOW`, `POSTGRES_POOL_TIMEOUT_SECONDS` (default 5), and `POSTGRES_STATEMENT_TIMEOUT_MS` (default 15000) when needed. Startup creates the pool lazily and shutdown disposes it. Authenticated units of work bind verified tenant and user UUIDs within the transaction. The explicit unscoped path retains database grants and RLS restrictions and is intended for pre-authentication.
 
 Open [Swagger UI](http://127.0.0.1:8000/docs) to inspect the API. The explicit selector loop supports async Psycopg on Windows. Uvicorn access logging is disabled in both startup modes because the backend already emits one structured JSON log per request.
 
@@ -62,7 +64,7 @@ Start Docker Desktop in Linux container mode. Run these commands from the reposi
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 # Edit .env and replace the local-only placeholder before continuing.
 docker compose config --quiet
-docker compose up -d --build --wait postgres valkey backend
+docker compose up -d --wait postgres valkey
 docker compose ps
 docker compose exec postgres pg_isready -U contextops_admin -d contextops
 docker compose exec valkey valkey-cli ping
@@ -88,7 +90,7 @@ WHERE name = 'vector';
 
 Expect `contextops` and `contextops_admin`. On a fresh volume, `vector` is available and its `installed_version` is null until database provisioning. PostgreSQL should accept connections, and Valkey should return `PONG`.
 
-Open [Swagger UI](http://127.0.0.1:8000/docs). Expect OpenAPI version metadata for ContextOps API `0.1.0` and an HTTP `404` from `curl.exe -i http://127.0.0.1:8000/nonexistent`. Use the native Vite commands above for the frontend. Ollama runs on the host when needed by later tasks.
+After provisioning and starting the backend below, open [Swagger UI](http://127.0.0.1:8000/docs). Expect OpenAPI version metadata for ContextOps API `0.1.0` and an HTTP `404` from `curl.exe -i http://127.0.0.1:8000/nonexistent`. Use the native Vite commands above for the frontend. Ollama runs on the host when needed by later tasks.
 
 ### Provision database roles and run Flyway
 
@@ -103,12 +105,13 @@ docker compose run --rm flyway migrate
 docker compose run --rm flyway validate
 docker compose run --rm flyway info
 docker compose run --rm flyway migrate
+docker compose up -d --build --wait backend
 curl.exe -i http://127.0.0.1:8000/health/ready
 ```
 
 Check `$LASTEXITCODE` immediately after each command. Expect 0 on success. A nonzero exit means the step failed. Resolve it before continuing. Provisioning works on an initialized volume and creates missing roles in one transaction. Repeating it preserves existing role passwords. Changing `.env` alone does not rotate a password. For explicit local rotation, open an admin session with `docker compose exec postgres psql -X -U contextops_admin -d contextops`, run `\password contextops_app` (substitute the role being rotated), and update the matching `.env` value after PostgreSQL accepts the new password. Run one-shot services again to pick up the new value.
 
-Flyway connects as `contextops_migrator`, with database-level `CREATE` to own the history and application schemas. Compose automatically selects the `db-tools` profile when you name one of its services. Run Flyway before starting workloads that depend on the migrated schema. The current backend uses the bootstrap credential temporarily for its readiness-only `SELECT 1`. The database foundation tasks own runtime credential cutover and the startup gate. Dispatcher, MCP and checkpointer logins follow their service lifecycles.
+Flyway connects as `contextops_migrator`, with database-level `CREATE` to own the history and application schemas. Compose automatically selects the `db-tools` profile when you name one of its services. Run Flyway before starting workloads that depend on the migrated schema. The backend uses `contextops_app` for its pool and readiness-only `SELECT 1`. Worker, maintenance, dispatcher, MCP, and checkpointer runtime wiring follows their service tasks.
 
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 
@@ -381,6 +384,59 @@ UPDATE audit.events SET metadata = '{}'::jsonb WHERE false;
 ```
 
 Expect a null user ID, zero documents, zero credential rows, and permission denied for each of the last three statements. Trusted backend code sets the identity GUCs transaction-locally after verification. The GUCs do not independently authenticate SQL issued by a trusted database login.
+
+### Verify the restricted database runtime
+
+On a database already at V014, recreate the backend with the existing application password in `.env`.
+
+```powershell
+docker compose run --rm flyway validate
+docker compose run --rm flyway info
+docker compose up -d --build --force-recreate --wait backend
+curl.exe -i http://127.0.0.1:8000/health/live
+curl.exe -i http://127.0.0.1:8000/health/ready
+```
+
+Expect V001–V014 successful with no pending migrations and HTTP 200 from both endpoints. In DBeaver as `contextops_admin`, run the following after calling readiness.
+
+```sql
+SELECT DISTINCT usename
+FROM pg_stat_activity
+WHERE application_name = 'contextops-api' AND backend_type = 'client backend';
+```
+
+Expect only `contextops_app`. Use the authorization queries above in a separate DBeaver connection as `contextops_app` to confirm that protected reads without context return zero rows and that restricted columns and tables are denied.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1
+```
+
+Expect the integration suite to pass commit, exception and cancellation rollback, physical connection reuse, concurrent transaction, role restriction, and engine disposal checks. The harness also checks readiness through a real PostgreSQL stop and restart without restarting the backend. It uses synthetic fixtures in a randomly named disposable Compose project and removes only that project's volume.
+
+For a manual local outage check, stop PostgreSQL temporarily and then restart it, keeping the existing volume.
+
+```powershell
+docker compose stop postgres
+curl.exe -i http://127.0.0.1:8000/health/live
+curl.exe -i http://127.0.0.1:8000/health/ready
+docker compose up -d --wait postgres
+curl.exe -i http://127.0.0.1:8000/health/ready
+git diff --check
+git check-ignore .env
+git ls-files .env
+```
+
+Expect liveness 200 and readiness 503 during the outage, then readiness 200 after PostgreSQL returns. Before and after verification, business table counts and checkpoint bookkeeping should match. The Git commands should report no diff errors, identify `.env` as ignored, and show no tracked `.env`.
+
+For example, capture these counts and bookkeeping versions in DBeaver as `contextops_admin` before and after the runtime cutover.
+
+```sql
+SELECT (SELECT count(*) FROM identity.users) AS users,
+       (SELECT count(*) FROM knowledge.documents) AS documents,
+       (SELECT count(*) FROM agent.conversations) AS conversations,
+       (SELECT count(*) FROM actions.actions) AS actions;
+SELECT array_agg(v ORDER BY v) FROM checkpoints.checkpoint_migrations;
+```
 
 ### Verify backend health and request logs
 

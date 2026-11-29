@@ -45,6 +45,10 @@ With Node.js 24 LTS and npm 11 available, run from the repository root.
 ```powershell
 cd apps/web
 npm ci
+npm run lint
+npm run typecheck
+npm test
+npm run build
 npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
@@ -74,6 +78,7 @@ docker compose exec valkey valkey-cli ping
 In DBeaver, connect to PostgreSQL at `127.0.0.1:5433` with database `contextops`, user `contextops_admin`, and the password from `.env`. The bootstrap user is for local administration. Stage 02 provisions the restricted application role and installs the extension through Flyway. Compose services can address PostgreSQL at `postgres:5432` and Valkey at `valkey:6379`.
 
 ```sql
+SELECT 1;
 SELECT current_database(), current_user;
 SELECT name, default_version, installed_version
 FROM pg_available_extensions

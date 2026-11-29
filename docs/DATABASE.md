@@ -104,6 +104,8 @@ V010 adds the same-action, deferrable current-version FK and the grant-to-action
 - Tenant/actor consistency where applicable; resource reference logical. Index tenant/created DESC/id, tenant/actor/created, resource_type/resource_id, correlation_id. Append-only normal operations; restricted retention deletion. Metadata allowlist, no bodies, raw prompts, recipient lists, passwords, tokens or reasoning. Admin sanitized tenant activity, employee permitted own activity. Successful business audit in same transaction; denied/failed operations separate audit transaction. Not cryptographically tamper-proof.
 
 ### Reliability invariants
+
+V007 treats job tenant ownership as fixed at creation. Outbox tenant IDs match their jobs, including global jobs with a null tenant. The outbox payload is the object `{"schema_version": 1, "job_id": "<job UUID>"}`; its job ID matches the row's job reference.
 - Business state + job + outbox + audit commit together. Dispatcher polls 250ms, batch 50, SKIP LOCKED, 30s claim lease; publish outside transaction, fenced result update. Never regress already-running job to QUEUED.
 - Celery JSON ID-only tasks, late ack, reject_on_worker_lost, prefetch 1, ignore_result, broker startup retry, visibility timeout initially 3600s. No result backend. Duplicate delivery expected.
 - Atomic job claim on eligible state/time/attempt count; lease 60s, heartbeat 15s, new claim token. Critical writes check token and lease in same transaction with appropriate row locking. CPU work must not block heartbeat. Recover stale leases/claims every 30s; lost queued tasks and interrupted graph handoffs every 60s. External dispatch uncertainty is reconciled, not retried.
@@ -207,6 +209,8 @@ Configurable development defaults, not regulatory guarantees. Cleanup dependency
 | V014 | database_grants |
 
 Add circular and cross-module FKs after referenced tables exist. Deferred current-version constraints where needed. Privileged extension provisioning if required by installation. Separate development seeds. Flyway one-shot Compose service after PostgreSQL health; API/workers/dispatcher/MCP start only on success. Applied migrations immutable; forward fixes, checksum validation, clean disabled for persistent environments. Integration tests use identical migrations. Pin checkpoint library version and verify its internal migration history compatibility. Verify Flyway Community distribution/version compatibility before implementation.
+
+V009 targets the PostgreSQL saver schema from `langgraph-checkpoint-postgres==3.2.1`. It installs the final upstream table shapes, three thread indexes, and the upstream bookkeeping entries 0–9. The future saver connection must resolve unqualified names in the `checkpoints` schema. Flyway owns upgrades, and application startup does not invoke saver setup. [Pinned upstream migration definitions](https://github.com/langchain-ai/langgraph/blob/checkpointpostgres%3D%3D3.2.1/libs/checkpoint-postgres/langgraph/checkpoint/postgres/base.py)
 
 ## 12. Performance and verification
 

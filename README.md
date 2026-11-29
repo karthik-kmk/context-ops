@@ -147,7 +147,7 @@ SELECT count(*) FROM identity.users;
 SELECT count(*) FROM identity.sessions;
 ```
 
-Expect all four provisioned logins to lack the elevated flags in the first query. For the three runtime roles, expect only `can_connect` to be true in the second query. Expect vector 0.8.7 on a fresh instance, eight application schemas owned by `contextops_migrator`, three identity tables, six successful versioned migrations, and zero rows in the identity tables before seeding.
+Expect all four provisioned logins to lack the elevated flags in the first query. For the three runtime roles, expect only `can_connect` to be true in the second query. Expect vector 0.8.7 on a fresh instance, eight application schemas owned by `contextops_migrator`, three identity tables, eleven successful versioned migrations, and zero rows in the identity tables before seeding.
 
 Connect as each of the three runtime roles using the credentials you set in `.env`. Run `SELECT current_user, current_database();` and expect the selected role and `contextops`. Execute each probe in its own transaction and roll back after it succeeds or fails.
 
@@ -265,6 +265,63 @@ SELECT count(*) FROM actions.action_attempts;
 ```
 
 As `contextops_app`, run `SELECT * FROM integrations.credentials;` and `SELECT * FROM actions.actions;` separately. Expect permission denied for both and HTTP 200 from the readiness command above. The deferred foreign keys and application responsibilities are listed in the [database design](docs/DATABASE.md#6-actions-4-tables).
+
+### Verify infrastructure, audit, and checkpoint migrations
+
+```powershell
+docker compose run --rm flyway info
+docker compose run --rm flyway validate
+docker compose run --rm flyway migrate
+
+Get-Content -Raw tests/integration/verify_infra_audit_migrations.sql |
+    docker compose exec -T postgres psql -X -U contextops_admin -d contextops
+Get-Content -Raw tests/integration/verify_checkpoints_migration.sql |
+    docker compose exec -T postgres psql -X -U contextops_admin -d contextops
+curl.exe -i http://127.0.0.1:8000/health/ready
+```
+
+After approval and migration, expect V001–V009 to show success, repeat migrate to be a no-op, both SQL suites to exit 0 and end with `ROLLBACK`, and readiness to return HTTP 200.
+
+```sql
+SELECT table_schema, table_name FROM information_schema.tables
+WHERE table_schema IN ('infra', 'audit', 'checkpoints') AND table_type = 'BASE TABLE'
+ORDER BY table_schema, table_name;
+
+SELECT count(*) FROM infra.jobs;
+SELECT count(*) FROM infra.outbox_events;
+SELECT count(*) FROM audit.events;
+SELECT v FROM checkpoints.checkpoint_migrations ORDER BY v;
+```
+
+Expect zero rows in the three business tables and bookkeeping versions 0–9. The checkpoint schema contains `checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, and `checkpoint_writes` for the pinned PostgreSQL saver version 3.2.1. As `contextops_app`, run `SELECT * FROM infra.jobs;` and `SELECT * FROM audit.events;` separately and expect permission denied. The [package round-trip probe](tests/integration/verify_checkpoint_package.py) runs against an already-migrated disposable database using the pinned package and does not run saver setup.
+
+### Verify cross-table constraints and indexes
+
+```powershell
+docker compose run --rm flyway info
+docker compose run --rm flyway validate
+docker compose run --rm flyway migrate
+Get-Content -Raw tests/integration/verify_constraints_and_indexes.sql |
+    docker compose exec -T postgres psql -X -U contextops_admin -d contextops
+curl.exe -i http://127.0.0.1:8000/health/ready
+```
+
+After the approved migration, expect V001–V011 to show success, repeat migrate to be a no-op, the SQL suite to exit 0 with `ROLLBACK`, and readiness to return HTTP 200.
+
+```sql
+SELECT conrelid::regclass AS table_name, conname, condeferrable, condeferred, pg_get_constraintdef(oid)
+FROM pg_constraint
+WHERE conname IN ('fk_documents_active_version', 'fk_messages_execution',
+                  'fk_actions_current_version', 'fk_mcp_execution_grants_action')
+ORDER BY 1, 2;
+
+SELECT schemaname, tablename, indexname, indexdef
+FROM pg_indexes
+WHERE schemaname IN ('identity', 'knowledge', 'agent', 'integrations', 'actions', 'infra', 'audit')
+ORDER BY 1, 2, 3;
+```
+
+Expect the action current-version foreign key to be initially deferred. The three optional references are checked immediately when set. Clear optional pointers before deleting their referenced rows. The knowledge search index uses GIN on `search_vector`. The SQL suite forces the deferred check and inspects index keys, sort order, methods, and predicates. As `contextops_app`, expect `SELECT * FROM knowledge.documents;` to fail with permission denied.
 
 ### Verify backend health and request logs
 

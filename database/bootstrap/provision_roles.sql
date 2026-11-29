@@ -71,4 +71,5 @@ GRANT CREATE ON DATABASE contextops TO contextops_migrator;
 
 -- The packaged pgvector extension is untrusted and requires a superuser.
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+GRANT USAGE ON SCHEMA public TO contextops_migrator;
 COMMIT;

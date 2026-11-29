@@ -86,6 +86,10 @@ Submission transaction locks conversation, checks client idempotency (different 
 
 Only action worker dispatches writes. Agent approval resumes graph, enqueues action job, suspends AWAITING_ACTION; outcome transaction schedules graph continuation; deterministic final response without LLM. Manual action uses same worker. Revalidate approval, ownership, connection version, expiry, cancellation and claim before dispatch. Persist DISPATCHING before network call. Retry only proven predispatch or definitive nonexecution; possible dispatch timeout/crash => UNCERTAIN, never blind resend. Reconcile using stable Message-ID and provider metadata; absence is not proof. No exactly-once claim. Uncertain action blocks new dispatch attempts. Edit only awaiting approval, new immutable version. Cancel before dispatch; already dispatched operation cannot necessarily be recalled.
 
+**V005/V006 implementation decisions.** The replay ledger stores its documented consumption fields. The additional signed claims from the MCP API, including the access-token fingerprint, action version, operation key, and RFC Message-ID, are validated at the service boundary. Attempts keep a logical grant JTI so ledger retention can run independently. The action-version citation persistence model and controlled payload redaction representation require explicit forward designs before those features are enabled.
+
+V010 adds the same-action, deferrable current-version FK and the grant-to-action ownership FK. Before dispatch, application transactions must verify an APPROVED decision, the current version and hash, connection version, and expiry. Application work also owns payload canonicalization, immutable edits through new versions, OAuth consumption and credential handling, stable retry identifiers, and the state transitions that prevent redispatch while an outcome is uncertain.
+
 ## 7. Infrastructure and audit (3 tables)
 
 ### infra.jobs

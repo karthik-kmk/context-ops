@@ -101,6 +101,7 @@ docker compose run --rm db-provision
 docker compose run --rm flyway info
 docker compose run --rm flyway migrate
 docker compose run --rm flyway validate
+docker compose run --rm flyway info
 docker compose run --rm flyway migrate
 curl.exe -i http://127.0.0.1:8000/health/ready
 ```
@@ -109,7 +110,7 @@ Check `$LASTEXITCODE` immediately after each command. Expect 0 on success. A non
 
 Flyway connects as `contextops_migrator`, with database-level `CREATE` to own the history and application schemas. Compose automatically selects the `db-tools` profile when you name one of its services. Run Flyway before starting workloads that depend on the migrated schema. The current backend uses the bootstrap credential temporarily for its readiness-only `SELECT 1`. The database foundation tasks own runtime credential cutover and the startup gate. Dispatcher, MCP and checkpointer logins follow their service lifecycles.
 
-The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public`, where access remains restricted. V001 verifies that placement and creates the application schemas. V002 creates the identity tables. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
+The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 
 After provisioning and migrating, connect to `127.0.0.1:5433` in DBeaver as `contextops_admin` on database `contextops` and run the following queries.
 
@@ -146,7 +147,7 @@ SELECT count(*) FROM identity.users;
 SELECT count(*) FROM identity.sessions;
 ```
 
-Expect all four provisioned logins to lack the elevated flags in the first query. For the three runtime roles, expect only `can_connect` to be true in the second query. Expect vector 0.8.7 on a fresh instance, eight application schemas owned by `contextops_migrator`, three identity tables, two successful versioned migrations, and zero rows in the identity tables before seeding.
+Expect all four provisioned logins to lack the elevated flags in the first query. For the three runtime roles, expect only `can_connect` to be true in the second query. Expect vector 0.8.7 on a fresh instance, eight application schemas owned by `contextops_migrator`, three identity tables, six successful versioned migrations, and zero rows in the identity tables before seeding.
 
 Connect as each of the three runtime roles using the credentials you set in `.env`. Run `SELECT current_user, current_database();` and expect the selected role and `contextops`. Execute each probe in its own transaction and roll back after it succeeds or fails.
 
@@ -176,6 +177,94 @@ Get-Content -Raw tests/integration/verify_identity_migrations.sql |
 ```
 
 Expect exit 0 and a final `ROLLBACK`. The checks use synthetic rows to exercise valid inserts, duplicate values, invalid role and status values, and tenant ownership.
+
+### Verify the knowledge migration
+
+```powershell
+Get-Content -Raw tests/integration/verify_knowledge_migration.sql |
+    docker compose exec -T postgres psql -X -U contextops_admin -d contextops
+```
+
+Expect exit 0 and a final `ROLLBACK`. In DBeaver as `contextops_admin`, check the three tables, the vector dimension, and the generated search vector.
+
+```sql
+SELECT table_name FROM information_schema.tables
+WHERE table_schema = 'knowledge' ORDER BY table_name;
+
+SELECT attname, format_type(atttypid, atttypmod), attgenerated
+FROM pg_attribute
+WHERE attrelid = 'knowledge.document_chunks'::regclass
+  AND attname IN ('embedding', 'search_vector');
+
+SELECT count(*) FROM knowledge.documents;
+SELECT count(*) FROM knowledge.document_versions;
+SELECT count(*) FROM knowledge.document_chunks;
+```
+
+Expect `vector(384)` and a stored generated `tsvector` (`attgenerated = 's'`). On a database with no uploaded documents, expect all three counts to be zero. As `contextops_app`, expect `SELECT * FROM knowledge.documents;` to fail with permission denied. V010 adds the circular foreign key from the active-version pointer to its document's version. V011 owns secondary indexes.
+
+### Verify the agent migration
+
+```powershell
+Get-Content -Raw tests/integration/verify_agent_migration.sql |
+    docker compose exec -T postgres psql -X -U contextops_admin -d contextops
+
+((Get-Content -Raw tests/integration/verify_agent_concurrency.sh) -replace "`r", "") |
+    docker compose exec -T postgres sh -s
+```
+
+Expect both commands to exit 0. The SQL suite ends with `ROLLBACK`. The concurrency probe uses two transactions and reports that the competing insert waited and that a retry succeeded after the holder rolled back. The probe temporarily disables foreign-key triggers only inside those rollback-only transactions to isolate the unique index. The SQL suite checks the foreign keys with triggers enabled.
+
+In DBeaver as `contextops_admin`, check the five base tables and the active execution index.
+
+```sql
+SELECT table_name FROM information_schema.tables
+WHERE table_schema = 'agent' AND table_type = 'BASE TABLE' ORDER BY table_name;
+
+SELECT (SELECT count(*) FROM agent.conversations) AS conversations,
+       (SELECT count(*) FROM agent.messages) AS messages,
+       (SELECT count(*) FROM agent.message_citations) AS citations,
+       (SELECT count(*) FROM agent.executions) AS executions,
+       (SELECT count(*) FROM agent.execution_events) AS events;
+
+SELECT indexdef FROM pg_indexes
+WHERE schemaname = 'agent' AND indexname = 'uq_executions_active_conversation';
+```
+
+Expect five tables, zero rows in each on a fresh database, and a partial unique index covering `QUEUED`, `RUNNING`, `AWAITING_APPROVAL`, and `AWAITING_ACTION`. As `contextops_app`, expect `SELECT * FROM agent.conversations;` to fail with permission denied. V010 adds the circular message-to-execution foreign key on `(tenant_id, user_id, conversation_id, execution_id)` and constraints from tables introduced by later migrations.
+
+### Verify integrations and actions migrations
+
+```powershell
+docker compose run --rm flyway info
+docker compose run --rm flyway validate
+docker compose run --rm flyway migrate
+
+Get-Content -Raw tests/integration/verify_integrations_migration.sql |
+    docker compose exec -T postgres psql -X -U contextops_admin -d contextops
+Get-Content -Raw tests/integration/verify_actions_migration.sql |
+    docker compose exec -T postgres psql -X -U contextops_admin -d contextops
+curl.exe -i http://127.0.0.1:8000/health/ready
+```
+
+After the approved migration, expect Flyway to show V001–V006 as successful, and repeat migrate to report no migration necessary. Both SQL suites should exit 0 and end with `ROLLBACK`. In DBeaver as `contextops_admin`, expect four tables each in `integrations` and `actions`, with zero rows in all eight tables on a fresh database.
+
+```sql
+SELECT table_schema, table_name FROM information_schema.tables
+WHERE table_schema IN ('integrations', 'actions') AND table_type = 'BASE TABLE'
+ORDER BY table_schema, table_name;
+
+SELECT count(*) FROM integrations.connections;
+SELECT count(*) FROM integrations.credentials;
+SELECT count(*) FROM integrations.oauth_states;
+SELECT count(*) FROM integrations.mcp_execution_grants;
+SELECT count(*) FROM actions.actions;
+SELECT count(*) FROM actions.action_versions;
+SELECT count(*) FROM actions.action_approvals;
+SELECT count(*) FROM actions.action_attempts;
+```
+
+As `contextops_app`, run `SELECT * FROM integrations.credentials;` and `SELECT * FROM actions.actions;` separately. Expect permission denied for both and HTTP 200 from the readiness command above. The deferred foreign keys and application responsibilities are listed in the [database design](docs/DATABASE.md#6-actions-4-tables).
 
 ### Verify backend health and request logs
 

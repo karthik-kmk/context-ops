@@ -9,7 +9,9 @@ def test_openapi_reports_api_metadata() -> None:
         response = client.get("/openapi.json")
 
     assert response.status_code == 200
-    info = response.json()["info"]
+    schema = response.json()
+    assert {"/health/live", "/health/ready"} <= schema["paths"].keys()
+    info = schema["info"]
     assert info["title"] == "ContextOps API"
     assert info["version"] == "0.1.0"
 

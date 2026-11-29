@@ -5,6 +5,10 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115,<1",
     "pydantic>=2.10,<3",
+    "psycopg[binary]>=3.3,<4",
+    "pydantic-settings>=2.10,<3",
+    "redis>=8.2,<9",
+    "structlog>=25.4,<27",
     "uvicorn>=0.34,<1",
 ]
 

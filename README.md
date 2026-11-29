@@ -27,15 +27,16 @@ See [AGENTS.md](AGENTS.md) for engineering and review instructions.
 
 ## Backend startup
 
-With Python 3.12 and uv available, run from the repository root.
+With Python 3.12 and uv available, run from the repository root so settings can read the root `.env`. Environment variables override that file. Use a free local port for native startup if the Compose backend is running.
 
 ```powershell
-cd apps/backend
-uv sync --locked
-uv run python -m uvicorn contextops.main:app --host 127.0.0.1 --port 8000
+uv sync --project apps/backend --locked
+uv run --project apps/backend python -m uvicorn contextops.main:app --host 127.0.0.1 --port 8000 --no-access-log --loop asyncio:SelectorEventLoop
 ```
 
-Open [Swagger UI](http://127.0.0.1:8000/docs) to inspect the API.
+Settings accept `CONTEXTOPS_ENV` (`local`, `test`, or `production`), uppercase `LOG_LEVEL`, and `READINESS_TIMEOUT_SECONDS` (0.05 to 5, default 1). PostgreSQL defaults to the IPv4 loopback address `127.0.0.1:5433` with database `contextops` and the local bootstrap user `contextops_admin`. Its probe requires `POSTGRES_PASSWORD`. To override the address and identity, set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, and `POSTGRES_USER`. The native Valkey probe is unavailable by default because Valkey has no host port. Compose supplies `VALKEY_HOST=valkey`, `VALKEY_PORT=6379`, and `POSTGRES_HOST=postgres` with `POSTGRES_PORT=5432`. Use Compose to verify both dependencies together.
+
+Open [Swagger UI](http://127.0.0.1:8000/docs) to inspect the API. The explicit selector loop supports async Psycopg on Windows. Uvicorn access logging is disabled in both startup modes because the backend already emits one structured JSON log per request.
 
 ## Frontend startup
 
@@ -82,6 +83,19 @@ WHERE name = 'vector';
 Expect `contextops`, `contextops_admin`, and a `vector` row with a null `installed_version` on a fresh volume. PostgreSQL should accept connections, and Valkey should return `PONG`.
 
 Open [Swagger UI](http://127.0.0.1:8000/docs). Expect OpenAPI version metadata for ContextOps API `0.1.0` and an HTTP `404` from `curl.exe -i http://127.0.0.1:8000/nonexistent`. Use the native Vite commands above for the frontend. Ollama runs on the host when needed by later tasks.
+
+### Verify backend health and request logs
+
+```powershell
+curl.exe -i http://127.0.0.1:8000/health/live
+curl.exe -i http://127.0.0.1:8000/health/ready
+curl.exe -i -H "X-Request-ID: manual-check-001" http://127.0.0.1:8000/health/live
+docker compose logs --tail 50 backend
+```
+
+Compose waits for backend liveness when starting with `--wait`. Liveness returns HTTP 200 with `{"status":"ok"}` without probing dependencies. Readiness returns HTTP 200 with `{"status":"ready","dependencies":{"postgres":"up","valkey":"up"}}` when both dependencies respond. Check for the echoed ID and a JSON log with `request_id`, `event`, `timestamp`, `level`, `method`, `route`, `status`, and `duration_ms`.
+
+Run `docker compose stop valkey`, then retry both health requests. Expect liveness to stay at 200 and readiness to return 503 with `status: "not_ready"` and Valkey marked `down`. Run `docker compose up -d --wait valkey` and confirm readiness returns to 200. Repeat with `postgres` in place of `valkey` and reconnect DBeaver on port 5433.
 
 Run the backend checks in the Linux development image from the repository root:
 

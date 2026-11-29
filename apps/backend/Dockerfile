@@ -1,0 +1,31 @@
+FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
+
+FROM python:3.12.16-slim-bookworm AS base
+ENV PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH"
+WORKDIR /app
+RUN groupadd --gid 10001 contextops \
+    && useradd --uid 10001 --gid 10001 --create-home contextops
+
+FROM base AS build
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PYTHON_DOWNLOADS=never \
+    UV_NO_CACHE=1
+COPY pyproject.toml uv.lock ./
+COPY src/ ./src/
+
+FROM build AS development
+COPY tests/ ./tests/
+RUN uv sync --locked --no-editable \
+    && chown contextops:contextops /app
+USER contextops
+CMD ["pytest"]
+
+FROM build AS runtime-build
+RUN uv sync --locked --no-dev --no-editable
+
+FROM base AS runtime
+COPY --from=runtime-build /app/.venv /app/.venv
+USER contextops
+EXPOSE 8000
+CMD ["uvicorn", "contextops.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,0 +1,45 @@
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    environment:
+      POSTGRES_DB: contextops
+      POSTGRES_USER: contextops_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "contextops_admin", "-d", "contextops"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  valkey:
+    image: valkey/valkey:8.1.12-alpine
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  backend:
+    build:
+      context: ./apps/backend
+      target: runtime
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  backend-dev:
+    profiles: ["dev"]
+    build:
+      context: ./apps/backend
+      target: development
+
+volumes:
+  postgres_data:
+  valkey_data:

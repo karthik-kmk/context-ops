@@ -48,3 +48,49 @@ npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
 Open [ContextOps](http://127.0.0.1:5173/). The Overview and theme control run independently of the backend.
+
+## Local Docker infrastructure
+
+Start Docker Desktop in Linux container mode. Run these commands from the repository root in PowerShell. Set a local password in `.env` before the first startup. Compose uses that password to initialize PostgreSQL on an empty volume.
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# Edit .env and replace the local-only placeholder before continuing.
+docker compose config --quiet
+docker compose up -d --build --wait postgres valkey backend
+docker compose ps
+docker compose exec postgres pg_isready -U contextops_admin -d contextops
+docker compose exec valkey valkey-cli ping
+```
+
+| Component | Image tag | Purpose |
+| --- | --- | --- |
+| PostgreSQL and pgvector | `pgvector/pgvector:0.8.7-pg17-bookworm` | PostgreSQL 17 with the vector extension files available |
+| Valkey | `valkey/valkey:8.1.12-alpine` | Pinned 8.1 patch release with append-only persistence |
+| Backend | `python:3.12.16-slim-bookworm` | Exact Python 3.12 patch release on slim Debian |
+| Build tooling | `ghcr.io/astral-sh/uv:0.13.10` | Pinned uv for installing the existing lockfile |
+
+In DBeaver, connect to PostgreSQL at `127.0.0.1:5433` with database `contextops`, user `contextops_admin`, and the password from `.env`. The bootstrap user is for local administration. Stage 02 provisions the restricted application role and installs the extension through Flyway. Compose services can address PostgreSQL at `postgres:5432` and Valkey at `valkey:6379`.
+
+```sql
+SELECT current_database(), current_user;
+SELECT name, default_version, installed_version
+FROM pg_available_extensions
+WHERE name = 'vector';
+```
+
+Expect `contextops`, `contextops_admin`, and a `vector` row with a null `installed_version` on a fresh volume. PostgreSQL should accept connections, and Valkey should return `PONG`.
+
+Open [Swagger UI](http://127.0.0.1:8000/docs). Expect OpenAPI version metadata for ContextOps API `0.1.0` and an HTTP `404` from `curl.exe -i http://127.0.0.1:8000/nonexistent`. Use the native Vite commands above for the frontend. Ollama runs on the host when needed by later tasks.
+
+Run the backend checks in the Linux development image from the repository root:
+
+```powershell
+docker compose --profile dev build backend-dev
+docker compose --profile dev run --rm --no-deps backend-dev pytest
+docker compose --profile dev run --rm --no-deps backend-dev ruff check .
+docker compose --profile dev run --rm --no-deps backend-dev ruff format --check .
+docker compose --profile dev run --rm --no-deps backend-dev mypy src
+```
+
+Run `docker compose down` to stop the stack and retain both named volumes. To verify persistence, restart with `docker compose up -d --wait postgres valkey backend` and reconnect in DBeaver.

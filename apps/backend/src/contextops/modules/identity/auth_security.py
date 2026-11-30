@@ -3,6 +3,7 @@ import re
 from hashlib import sha256
 from secrets import token_urlsafe
 from time import time
+from uuid import UUID
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -13,12 +14,12 @@ _CSRF = re.compile(r"([0-9]{1,12})\.([A-Za-z0-9_-]{43})\.([0-9a-f]{64})")
 _CSRF_LIFETIME = 3600
 
 # Increment both fixed-window counters and give newly created keys a TTL atomically.
-_LOGIN_LIMIT = """
+_RATE_LIMIT = """
 local allowed = 1
 for _, key in ipairs(KEYS) do
     local count = redis.call('INCR', key)
     if count == 1 then redis.call('EXPIRE', key, 60) end
-    if count > 5 then allowed = 0 end
+    if count > tonumber(ARGV[1]) then allowed = 0 end
 end
 return allowed
 """
@@ -78,7 +79,7 @@ class ValkeyLoginLimiter:
             self._counter("ip", ip),
         )
         try:
-            allowed = await self._client.eval(_LOGIN_LIMIT, len(keys), *keys)
+            allowed = await self._client.eval(_RATE_LIMIT, len(keys), *keys, 5)
         except RedisError:
             raise AuthError(
                 503, "LOGIN_UNAVAILABLE", "Login is temporarily unavailable."
@@ -91,3 +92,32 @@ class ValkeyLoginLimiter:
     def _counter(self, category: str, value: str) -> str:
         digest = hmac.new(self._key, f"login:{category}:{value}".encode(), sha256)
         return f"contextops:login:{category}:{digest.hexdigest()}"
+
+
+class ValkeyEmployeeLimiter:
+    def __init__(self, client: Redis | None, key: bytes) -> None:
+        self._client = client
+        self._key = key
+
+    async def check(self, tenant_id: UUID, user_id: UUID) -> None:
+        if self._client is None:
+            raise AuthError(
+                503,
+                "EMPLOYEE_UNAVAILABLE",
+                "Employee management is temporarily unavailable.",
+            )
+        digest = hmac.digest(
+            self._key, f"employee:{tenant_id}:{user_id}".encode(), "sha256"
+        ).hex()
+        try:
+            allowed = await self._client.eval(
+                _RATE_LIMIT, 1, f"contextops:employee:{digest}", 120
+            )
+        except RedisError:
+            raise AuthError(
+                503,
+                "EMPLOYEE_UNAVAILABLE",
+                "Employee management is temporarily unavailable.",
+            ) from None
+        if allowed != 1:
+            raise AuthError(429, "RATE_LIMITED", "Too many requests. Try again later.")

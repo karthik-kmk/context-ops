@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -13,7 +13,7 @@ from structlog.contextvars import get_contextvars
 
 from .auth import AuthContext, Authentication, AuthError, AuthProfile
 from .auth_security import CsrfTokens
-from .domain import SESSION_LIFETIME, Role, Status
+from .domain import SESSION_LIFETIME, Role, Status, User
 
 SESSION_COOKIE = "contextops_session"
 CSRF_COOKIE = "contextops_csrf"
@@ -45,6 +45,20 @@ class UserResponse(BaseModel):
     created_at: datetime
     last_login_at: datetime | None
 
+    @classmethod
+    def from_user(cls, user: User) -> "UserResponse":
+        return cls(
+            id=user.id,
+            tenant_id=user.tenant_id,
+            email=user.email,
+            full_name=user.full_name,
+            role=user.role,
+            status=user.status,
+            must_change_password=user.must_change_password,
+            created_at=user.created_at,
+            last_login_at=user.last_login_at,
+        )
+
 
 class TenantResponse(BaseModel):
     id: UUID
@@ -61,17 +75,7 @@ class AuthResponse(BaseModel):
     def from_profile(cls, profile: AuthProfile) -> "AuthResponse":
         user, tenant = profile.user, profile.tenant
         return cls(
-            user=UserResponse(
-                id=user.id,
-                tenant_id=user.tenant_id,
-                email=user.email,
-                full_name=user.full_name,
-                role=user.role,
-                status=user.status,
-                must_change_password=user.must_change_password,
-                created_at=user.created_at,
-                last_login_at=user.last_login_at,
-            ),
+            user=UserResponse.from_user(user),
             tenant=TenantResponse(id=tenant.id, name=tenant.name, slug=tenant.slug),
             session_expires_at=profile.session_expires_at,
         )
@@ -132,14 +136,10 @@ class AuthRoute(APIRoute):
                 response = problem(error)
             except RequestValidationError:
                 response = problem(
-                    AuthError(
-                        422, "VALIDATION_ERROR", "Invalid authentication request."
-                    )
+                    AuthError(422, "VALIDATION_ERROR", "Invalid request.")
                 )
             except Exception:
-                response = problem(
-                    AuthError(500, "INTERNAL_ERROR", "Authentication request failed.")
-                )
+                response = problem(AuthError(500, "INTERNAL_ERROR", "Request failed."))
             response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -153,13 +153,13 @@ class AuthHttp:
     origins: frozenset[str]
     secure: bool
 
-    def require_csrf(self, request: Request) -> None:
+    def require_csrf(self, request: Request, token: str | None) -> None:
         origins = request.headers.getlist("origin")
         if len(origins) != 1 or origins[0] not in self.origins:
             raise AuthError(403, "ORIGIN_DENIED", "Request origin is not allowed.")
         submitted = request.headers.getlist("x-csrf-token")
         if len(submitted) != 1 or not self.csrf.valid(
-            submitted[0],
+            token,
             request.cookies.get(CSRF_COOKIE),
             request.cookies.get(SESSION_COOKIE),
         ):
@@ -227,11 +227,23 @@ async def csrf(request: Request, response: Response, http: Http) -> CsrfResponse
     return CsrfResponse(csrf_token=token)
 
 
-@router.post("/login")
+def require_csrf_header(
+    request: Request,
+    auth: Http,
+    csrf_token: Annotated[
+        str | None,
+        Header(
+            alias="X-CSRF-Token", description="Token returned by GET /api/v1/auth/csrf"
+        ),
+    ] = None,
+) -> None:
+    auth.require_csrf(request, csrf_token)
+
+
+@router.post("/login", dependencies=[Depends(require_csrf_header)])
 async def login(
     request: Request, response: Response, body: LoginRequest, http: Http
 ) -> AuthResponse:
-    http.require_csrf(request)
     result = await http.auth.login(
         body.email,
         body.password.get_secret_value(),
@@ -250,19 +262,19 @@ async def me(profile: Annotated[AuthProfile, Depends(auth_profile)]) -> AuthResp
     return AuthResponse.from_profile(profile)
 
 
-@router.post("/logout", status_code=204)
+@router.post("/logout", status_code=204, dependencies=[Depends(require_csrf_header)])
 async def logout(request: Request, response: Response, http: Http) -> None:
-    http.require_csrf(request)
     await http.auth.logout(request.cookies.get(SESSION_COOKIE), correlation_id())
     http.clear_cookie(response, SESSION_COOKIE)
     http.clear_cookie(response, CSRF_COOKIE)
 
 
-@router.post("/change-password", status_code=204)
+@router.post(
+    "/change-password", status_code=204, dependencies=[Depends(require_csrf_header)]
+)
 async def change_password(
     request: Request, response: Response, body: ChangePasswordRequest, http: Http
 ) -> None:
-    http.require_csrf(request)
     await http.auth.change_password(
         request.cookies.get(SESSION_COOKIE),
         body.current_password.get_secret_value(),

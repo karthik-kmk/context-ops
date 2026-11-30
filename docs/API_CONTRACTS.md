@@ -27,6 +27,27 @@ Cookie contextops_session HttpOnly Secure (HTTPS), SameSite Lax. X-CSRF-Token fo
 
 UserResponse: id,tenant_id,email,full_name,role,status,must_change_password,created_at,last_login_at. TenantResponse: id,name,slug. AuthResponse: user,tenant,session_expires_at. Create/reset response includes employee,temporary_password,expires_at; displayed once, no-store, never log. No public signup. Bootstrap CLI `uv run contextops bootstrap-admin` securely prompts company/admin data, transactional and no overwrite. Argon2id, password 15–128 characters, temporary password expires 24h. Opaque 256-bit session token SHA256 at rest; absolute 24h, idle 2h, last-seen throttle 5min. Rotate CSRF on auth change. Mandatory password change permits only me/csrf/change/logout. Generic INVALID_CREDENTIALS 401, TEMPORARY_PASSWORD_EXPIRED 403, LAST_ACTIVE_ADMIN 409, duplicate email 409. Serialize last-admin checks on tenant row. Deactivate revokes sessions, requests cancellation and invalidates undispatched actions; reactivate does not restore them. Logout does not cancel accepted work. Admin cannot read private employee content.
 
+Employee list filters use a case-insensitive name/email substring plus optional
+role and status. Pages are ordered by `created_at DESC, id DESC`. The opaque
+cursor is bound to the requesting administrator, tenant, and filters. Invalid
+or mismatched cursors return `INVALID_CURSOR` (400). An inaccessible or missing
+employee ID returns `EMPLOYEE_NOT_FOUND` (404). An employee who lacks the
+administrator role receives `ADMIN_REQUIRED` (403). Mandatory password change
+blocks employee endpoints with `PASSWORD_CHANGE_REQUIRED` (403).
+
+Employee mutations require the session cookie, allowed Origin, and the current
+`X-CSRF-Token`. Duplicate emails return `DUPLICATE_EMAIL` (409).
+Self-demotion, self-deactivation, and admin self-reset return
+`SELF_MANAGEMENT_FORBIDDEN` (403). Attempting to remove the last active admin
+returns `LAST_ACTIVE_ADMIN` (409), which takes precedence. Administrators
+change their own passwords through `POST /auth/change-password`.
+
+Deactivation commits the inactive status, session revocation, active-execution
+cancellation requests, undispatched action cancellation, and audit event
+together. A durably recorded dispatch remains available for reconciliation.
+Reactivation restores employee status while preserving former session and
+work cancellation state.
+
 ## 3. Documents and knowledge (10 endpoints)
 
 | Method | Path | Success | Input / behavior |

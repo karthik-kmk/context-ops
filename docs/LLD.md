@@ -41,6 +41,25 @@ Trusted immutable AuthContext: tenant_id, user_id, role, session_id. Worker Exec
 
 Use cases: bootstrap, login/logout/me, change password, create/list/deactivate/reactivate employee, update role, reset password. Routes: `/api/v1/auth/{login,logout,me,csrf,change-password}`, `/api/v1/employees` and employee-specific role/deactivate/reactivate/reset-password operations. Ports: user/tenant/session repositories, password hasher.
 
+Employee administration requires an active administrator session with its
+password-change requirement satisfied. Mutations lock the tenant, revalidate
+the actor and session, then lock the target. Admins cannot demote or
+deactivate themselves or reset their own password through employee
+administration. Self-service password changes use the auth endpoint.
+A last-active-admin removal returns a conflict. Create and reset generate a
+temporary password, hash it off the event loop before locking, and return it
+once with a 24-hour expiry and no-store caching.
+
+Deactivation atomically records inactive status, revokes sessions, requests
+cancellation of active executions, cancels undispatched actions and their
+prepared attempts, and appends a sanitized audit event. Reactivation restores
+access status and preserves these revocations and cancellation decisions.
+The dispatch worker takes the active owner lock before action or attempt
+locks and holds it through the durable dispatch transition. If deactivation
+wins the lock, dispatch is refused. If the worker records dispatch first,
+the attempt remains available to reconciliation. External calls run after
+the lock transaction ends.
+
 ## 3. Documents and ingestion
 
 Documents owns Document (tenant, owner, visibility, active_version_id, logical status), DocumentVersion (storage key, checksum, parser/chunker/model versions, ingestion status), DocumentChunk (position, text, section path, pages, token count, embedding, FTS). Company uploads/deletion by admin; all employees read company docs; private owner only, including admins. Visibility immutable R1.

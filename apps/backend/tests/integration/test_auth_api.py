@@ -19,7 +19,7 @@ from contextops.modules.identity.auth import AuthContext, AuthError, session_dig
 from contextops.modules.identity.auth_api import require_auth
 from contextops.modules.identity.auth_postgres import PostgresAuthStore
 from contextops.modules.identity.auth_security import ValkeyLoginLimiter
-from contextops.modules.identity.domain import NewUser, Session
+from contextops.modules.identity.domain import NewUser, Role, Session
 from contextops.modules.identity.password_hashing import Argon2idPasswordHasher
 from contextops.modules.identity.postgres import (
     PostgresSessionRepository,
@@ -53,7 +53,11 @@ def new_client(*, valkey_port: int = 6379) -> TestClient:
 
 
 def seed_user(
-    *, mandatory: bool = False, active: bool = True, expired: bool = False
+    *,
+    mandatory: bool = False,
+    active: bool = True,
+    expired: bool = False,
+    role: Role = Role.EMPLOYEE,
 ) -> NewUser:
     user_id = uuid4()
     user = NewUser(
@@ -61,6 +65,7 @@ def seed_user(
         ADMIN.tenant_id,
         f"{user_id}@example.invalid",
         "Authentication fixture",
+        role=role,
         temporary_password_expires_at=datetime.now(UTC) - timedelta(hours=1)
         if expired
         else None,

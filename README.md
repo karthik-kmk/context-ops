@@ -393,9 +393,9 @@ From the repository root, with Docker Desktop in Linux container mode and regist
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -StageVerification
 ```
 
-Expect exit 0. The disposable project runs bootstrap, V001–V014, Flyway validation and repeat migration, the eight SQL suites, real-login security checks, both agent contention scenarios, the pinned synchronous checkpoint saver, and the backend test and static checks. Expect the rollback scenario to permit a retry and the commit scenario to report SQLSTATE `23505` from the active-execution index. A terminal execution permits a new execution. The harness forces a Flyway validation failure and checks that the backend stays stopped, then restores the valid configuration and checks successful startup. It also verifies backend role isolation and readiness recovery through a disposable PostgreSQL outage, and removes its own database volume when it finishes.
+Expect exit 0. The disposable project runs bootstrap, all available migrations, Flyway validation and repeat migration, the eight SQL suites, real-login security checks, both agent contention scenarios, the pinned synchronous checkpoint saver, and the backend test and static checks. Expect the rollback scenario to permit a retry and the commit scenario to report SQLSTATE `23505` from the active-execution index. A terminal execution permits a new execution. The harness forces a Flyway validation failure and checks that the backend stays stopped, then restores the valid configuration and checks successful startup. It also verifies backend role isolation and readiness recovery through a disposable PostgreSQL outage, and removes its own database volume when it finishes.
 
-For the existing local stack, run only the following checks. Expect Flyway to report V001–V014 successful and repeat migrate to be a no-op.
+For the existing local stack, check Flyway info first. Run the repeat migrate check only when there are no pending migrations or you have approved applying them.
 
 ```powershell
 docker compose run --rm flyway info
@@ -408,7 +408,7 @@ git check-ignore .env
 git ls-files .env
 ```
 
-Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables, 77 policies, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
+Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables, 77 policies at V014 or 84 at V015, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
 
 ### Verify the restricted database runtime
 
@@ -628,3 +628,121 @@ of exact browser origins. For example, a local browser app at
 `http://127.0.0.1:5173` uses `AUTH_ALLOWED_ORIGINS=["http://127.0.0.1:5173"]`.
 Set `AUTH_ALLOW_INSECURE_COOKIE=true` only for local HTTP. Keep Secure cookies
 enabled for HTTPS. The runtime ignores forwarded client-IP headers by default.
+
+### Review employee management in Swagger
+
+Start the disposable stack from the repository root. Its loopback API listens
+on port 18003 and uses a separate database volume.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -ReviewAuth
+```
+
+Inside the operator shell run `contextops bootstrap-admin`. Use company slug
+`auth-review`, synthetic administrator email `review-admin@example.invalid`,
+and synthetic password `disposable password one`. Leave the shell running
+and open `http://127.0.0.1:18003/docs` in a browser. At this same origin the
+browser sends the HttpOnly session cookie and adds the Origin header to
+unsafe requests. Use **Try it out** and paste the current token into the
+`X-CSRF-Token` header field on each mutation. Fetch the token again after
+login, logout, and password change.
+
+| Swagger operation | Input and expected result |
+|---|---|
+| GET `/api/v1/auth/csrf` | 200 with `csrf_token`. The browser receives the CSRF cookie. |
+| POST `/api/v1/auth/login` | Use `{"email":"review-admin@example.invalid","password":"disposable password one"}` and the CSRF header. Expect 200 with `user`, `tenant`, and `session_expires_at`. Incorrect credentials return 401. |
+| GET `/api/v1/auth/me` | Expect 200 with the same response shape. An anonymous request returns 401. |
+| POST `/api/v1/employees` | Use `{"email":"review-employee@example.invalid","full_name":"Review Employee","role":"EMPLOYEE"}`. Expect 201 with `employee`, `temporary_password`, and `expires_at`. Save the synthetic password only for the active review. A duplicate email returns 409. |
+| GET `/api/v1/employees` | Try `q=review`, `status=ACTIVE`, and `limit=1`. Expect 200 with `items`, `next_cursor` and `has_more`. For the next page keep the filters and pass the cursor. |
+| GET `/api/v1/employees/{employee_id}` | Use the employee ID from create. Expect 200 with the employee profile. A missing or inaccessible ID returns 404. |
+| PATCH `/api/v1/employees/{employee_id}/role` | Use `{"role":"ADMIN"}`. Expect 200 with the updated role. Use `{"role":"EMPLOYEE"}` to return the synthetic target to employee status. |
+| POST `/api/v1/employees/{employee_id}/reset-password` | Expect 200 with a new one-time temporary password and 24-hour expiry. Previously issued sessions are revoked. |
+| POST `/api/v1/employees/{employee_id}/deactivate` | Expect 200 with `status=INACTIVE`. Old sessions are revoked. |
+| POST `/api/v1/employees/{employee_id}/reactivate` | Expect 200 with `status=ACTIVE`. Old sessions stay revoked. |
+| POST `/api/v1/auth/change-password` | In a separate browser profile, log in as the synthetic employee using the latest temporary password. Expect employee endpoints to return 403 until password change. Submit `current_password` and a new synthetic password of 15–128 characters. Expect 204 and fresh login required. |
+| POST `/api/v1/auth/logout` | Expect 204. Subsequent `me` returns 401. |
+
+Mutations with missing or invalid CSRF or a disallowed Origin return 403.
+Self-demotion, self-deactivation, and admin self-reset are forbidden. Removing
+the final active administrator returns 409 with `LAST_ACTIVE_ADMIN`.
+The browser must use the same host and port for Swagger and the API.
+
+If Swagger cannot supply the token in your browser, the cookie-jar commands in
+the preceding section set the Origin and token explicitly. Run the setup and
+function definitions there, then run `Send-ReviewLogin $old`. Keep the jar
+while using this helper for the employee workflow.
+
+```powershell
+$directory = "$base/api/v1/employees"
+function Send-EmployeeMutation([string]$method, [string]$url, [hashtable]$body) {
+    $csrf = Get-ReviewCsrf
+    $argsForCurl = @('-fsS','-X',$method,'-b',$jar.FullName,'-H',"Origin: $base",
+                    '-H',"X-CSRF-Token: $csrf")
+    if ($null -eq $body) {
+        curl.exe @argsForCurl $url
+    } else {
+        $body | ConvertTo-Json -Compress |
+            curl.exe @argsForCurl -H 'Content-Type: application/json' --data-binary '@-' $url
+    }
+}
+$record = Send-EmployeeMutation POST $directory @{
+    email='review-curl@example.invalid'; full_name='Review Curl'; role='EMPLOYEE'
+} | ConvertFrom-Json
+$id = $record.employee.id
+curl.exe -fsS -b $jar.FullName "${directory}?q=review&limit=1"
+curl.exe -fsS -b $jar.FullName "$directory/$id"
+Send-EmployeeMutation PATCH "$directory/$id/role" @{role='ADMIN'}
+$reset = Send-EmployeeMutation POST "$directory/$id/reset-password" | ConvertFrom-Json
+Send-EmployeeMutation POST "$directory/$id/deactivate"
+Send-EmployeeMutation POST "$directory/$id/reactivate"
+```
+
+Treat create and reset response bodies as secrets during review. Discard the
+temporary credentials and cookie jar when finished. Type `exit 0` in the
+disposable operator shell to remove the stack and database volume.
+
+For a persistent local stack, configure the authentication variables described
+above and bootstrap only with explicit operator approval and the documented
+native or Compose command. After approving and applying the local V015
+migration, verify Flyway history and readiness.
+
+```powershell
+docker compose run --rm flyway info
+docker compose run --rm flyway validate
+curl.exe -i http://127.0.0.1:8000/health/ready
+git diff --check
+git status --short
+```
+
+Expect V001–V015 successful with no pending migrations and readiness HTTP 200.
+As an authorized database operator in DBeaver, use non-secret projections
+and replace the synthetic email as appropriate.
+
+```sql
+SELECT tenant_id, id, email, role, status, must_change_password,
+       temporary_password_expires_at, deactivated_at
+FROM identity.users
+WHERE email = 'review-employee@example.invalid';
+
+SELECT s.user_id, count(*) AS sessions,
+       count(*) FILTER (WHERE s.revoked_at IS NOT NULL) AS revoked
+FROM identity.sessions AS s
+JOIN identity.users AS u ON (u.tenant_id, u.id) = (s.tenant_id, s.user_id)
+WHERE u.email = 'review-employee@example.invalid'
+GROUP BY s.user_id;
+
+SELECT event_type, outcome, created_at
+FROM audit.events
+WHERE resource_type = 'employee'
+  AND resource_id IN (SELECT id FROM identity.users
+                      WHERE email = 'review-employee@example.invalid')
+ORDER BY created_at DESC;
+```
+
+The following commands verify a fresh V015 database and an upgrade preserving
+a synthetic V014 identity fixture. Both projects use disposable resources.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -StageVerification
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -SecurityOnly -UpgradeFrom014
+```

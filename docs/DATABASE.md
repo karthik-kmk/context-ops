@@ -14,10 +14,43 @@ Notation: U=UUID, T=TIMESTAMPTZ (UTC), S(n)=VARCHAR(n), I=INTEGER, B=BIGINT, J=J
 - id U; name S(150); slug S(100) unique; status S(20) default ACTIVE (ACTIVE, INACTIVE); created_at T; updated_at T.
 ### identity.users
 - id U; tenant_id U; email S(254); full_name S(150); password_hash TEXT; role S(20) default EMPLOYEE (ADMIN, EMPLOYEE); status S(20) default ACTIVE (ACTIVE, INACTIVE); must_change_password BOOLEAN default true; temporary_password_expires_at T?; password_changed_at T?; last_login_at T?; created_at T; updated_at T; deactivated_at T?.
-- FK tenant; unique (tenant_id,id), (tenant_id,email); enforce normalized email. Index tenant/status/role. Last active admin protected by locking tenant row during role/deactivation changes.
+- FK tenant; unique (tenant_id,id), (tenant_id,email); enforce normalized email. Index tenant/status/role. Last active admin protected by a tenant row lock during employee lifecycle mutations.
 ### identity.sessions
 - id U; tenant_id U; user_id U; token_hash H unique; created_at T; last_seen_at T; expires_at T; revoked_at T?; revocation_reason S(40)?.
 - Composite user FK; unique (tenant_id,user_id,id); indexes tenant/user, expires_at. Opaque random token, SHA256 at rest; 24h absolute, 2h idle, last_seen updates throttled 5min. Argon2id passwords, 15–128 characters, temporary password expiry 24h. Password change/reset and deactivation revoke sessions. No public signup; restricted bootstrap CLI.
+
+### Employee lifecycle and dispatch
+
+V015 serializes employee creation, role changes, deactivation, reactivation, and
+password reset on the tenant row with `FOR NO KEY UPDATE`. The tenant lock is
+compatible with foreign-key key-share locks, so normal auth transactions can
+finish while a lifecycle transaction waits for a user row. The lifecycle
+transaction locks and revalidates the actor's live session, then locks the
+same-tenant target. It checks the active administrator count under the lock.
+Self-demotion, self-deactivation, and administrator self-reset are forbidden.
+An attempted removal of the last active administrator returns the last-admin
+conflict before the self-management error.
+
+V015's restricted non-login identity definer owns the lifecycle and dispatch
+locks. Its update-column grants exist for row locking. Forced RLS blocks writes
+under those lock policies. The existing non-login lifecycle definer can revoke
+same-tenant target sessions and invalidate work for an inactive target after
+verifying the active administrator from transaction context. The app role
+receives function execution permissions, with no direct access to another
+user's sessions or private work. Revocation, work invalidation, employee
+status, and the sanitized audit event commit or roll back together.
+Reactivation preserves revocations and cancellation markers.
+
+Before locking or updating an action or attempt to record dispatch, the
+dedicated worker must call `identity.lock_active_dispatch_owner()` using
+verified transaction-local owner context. A false result aborts dispatch.
+Hold the owner row lock through the durable transition to `DISPATCHING` and
+release it at transaction end, before external I/O. The lifecycle transaction
+takes the same owner row lock before changing employee status and touching
+work. Deactivation requests cancellation on active executions and cancels
+undispatched actions and prepared attempts. A recorded dispatch, uncertain
+outcome, or accepted attempt is preserved for reconciliation. Workers must
+continue to observe cancellation markers and reauthorize work before dispatch.
 
 ## 3. Knowledge (3 tables)
 
@@ -174,7 +207,7 @@ NOLOGIN owners hold the minimum privileges for pre-authentication, job lookup, e
 
 App and worker credential privileges are limited by active owner context and reserved for trusted backend operations. API handlers must keep encrypted credential fields and password hashes out of user responses. App retrieval policies expose active READY chunks only. Worker staging policies additionally permit managed PENDING and PROCESSING chunks, so worker retrieval queries must apply the active READY predicates explicitly, in both branches. Custom GUCs are set by trusted application code after authentication or authoritative job resolution. They are not authentication against arbitrary SQL executed as a trusted login.
 
-The dispatcher, MCP, and checkpointer logins and grants follow their respective service tasks. Checkpoint data tables are forced with no runtime policy yet. Cross-tenant recovery transitions, audit retention, and scoped administrator revocation of another employee's sessions remain runtime implementation work.
+The dispatcher, MCP, and checkpointer logins and grants follow their respective service tasks. Checkpoint data tables are forced with no runtime policy yet. Cross-tenant recovery transitions and audit retention remain runtime implementation work.
 
 ## 10. Retention defaults
 
@@ -221,6 +254,7 @@ Configurable development defaults, not regulatory guarantees. Cleanup dependency
 | V012 | security_functions |
 | V013 | row_level_security |
 | V014 | database_grants |
+| V015 | employee_lifecycle |
 
 Add circular and cross-module FKs after referenced tables exist. Deferred current-version constraints where needed. Privileged extension provisioning if required by installation. Separate development seeds. Flyway one-shot Compose service after PostgreSQL health; API/workers/dispatcher/MCP start only on success. Applied migrations immutable; forward fixes, checksum validation, clean disabled for persistent environments. Integration tests use identical migrations. Pin checkpoint library version and verify its internal migration history compatibility. Verify Flyway Community distribution/version compatibility before implementation.
 

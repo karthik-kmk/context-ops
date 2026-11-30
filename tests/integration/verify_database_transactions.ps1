@@ -2,7 +2,8 @@ param(
     [switch]$StageVerification,
     [switch]$SecurityOnly,
     [switch]$ReviewBootstrap,
-    [switch]$ReviewAuth
+    [switch]$ReviewAuth,
+    [switch]$UpgradeFrom014
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,7 +91,17 @@ try {
     Invoke-TransactionCompose up -d --wait postgres
     if (-not $SecurityOnly -and -not $ReviewBootstrap) { Invoke-TransactionCompose up -d --wait valkey }
     Invoke-TransactionCompose run --rm db-provision
+    if ($UpgradeFrom014) {
+        Invoke-TransactionCompose run --rm flyway -target=014 migrate
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "INSERT INTO identity.tenants (name, slug) VALUES ('Upgrade sentinel', 'upgrade-sentinel');"
+    }
     Invoke-TransactionCompose run --rm flyway migrate
+    if ($UpgradeFrom014) {
+        $preserved = Invoke-TransactionCompose exec -T postgres psql -X -At -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "SELECT name FROM identity.tenants WHERE slug = 'upgrade-sentinel';"
+        if ($preserved -ne 'Upgrade sentinel') { throw 'V014 upgrade sentinel was not preserved.' }
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "DELETE FROM identity.tenants WHERE slug = 'upgrade-sentinel';"
+        'V014 to V015 upgrade preserved pre-existing identity data'
+    }
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info
     if ($ReviewBootstrap -or $ReviewAuth) {
@@ -144,7 +155,7 @@ try {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check
     }
-    Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev pytest
+    Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
     if ($StageVerification) {
         $normalOverride = $override
         try {

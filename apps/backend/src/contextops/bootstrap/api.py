@@ -15,9 +15,19 @@ from contextops.bootstrap.health import (
     open_readiness_probes,
 )
 from contextops.modules.identity.auth import Authentication, AuthError
-from contextops.modules.identity.auth_api import AuthHttp, problem, router
+from contextops.modules.identity.auth_api import AuthHttp, problem
+from contextops.modules.identity.auth_api import router as auth_router
 from contextops.modules.identity.auth_postgres import PostgresAuthStore
-from contextops.modules.identity.auth_security import CsrfTokens, ValkeyLoginLimiter
+from contextops.modules.identity.auth_security import (
+    CsrfTokens,
+    ValkeyEmployeeLimiter,
+    ValkeyLoginLimiter,
+)
+from contextops.modules.identity.employee_cursor import EmployeeCursor
+from contextops.modules.identity.employees import EmployeeManagement
+from contextops.modules.identity.employees_api import EmployeeHttp
+from contextops.modules.identity.employees_api import router as employee_router
+from contextops.modules.identity.employees_postgres import PostgresEmployeeStore
 from contextops.modules.identity.password_hashing import Argon2idPasswordHasher
 from contextops.shared.config import Settings
 from contextops.shared.database import (
@@ -32,6 +42,7 @@ class LifespanState(TypedDict):
     readiness_probes: ReadinessProbes
     unit_of_work: UnitOfWork | None
     auth_http: AuthHttp | None
+    employee_http: EmployeeHttp | None
 
 
 def create_app(
@@ -55,6 +66,7 @@ def create_app(
                 open_readiness_probes(settings, engine, postgres_probe, valkey_probe)
             )
             auth_http = None
+            employee_http = None
             slug, secret = settings.auth_tenant_slug, settings.auth_csrf_secret
             if unit_of_work is not None and slug is not None and secret is not None:
                 valkey = None
@@ -83,10 +95,16 @@ def create_app(
                     frozenset(settings.auth_allowed_origins),
                     not settings.auth_allow_insecure_cookie,
                 )
+                employee_http = EmployeeHttp(
+                    EmployeeManagement(PostgresEmployeeStore(unit_of_work), hasher),
+                    EmployeeCursor(key),
+                    ValkeyEmployeeLimiter(valkey, key),
+                )
             yield {
                 "readiness_probes": probes,
                 "unit_of_work": unit_of_work,
                 "auth_http": auth_http,
+                "employee_http": employee_http,
             }
 
     app = FastAPI(title="ContextOps API", version="0.1.0", lifespan=lifespan)
@@ -94,12 +112,13 @@ def create_app(
         CORSMiddleware,
         allow_origins=settings.auth_allowed_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PATCH"],
         allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID"],
         expose_headers=["X-Request-ID"],
     )
     app.add_middleware(RequestLoggingMiddleware, log_level=settings.log_level)
-    app.include_router(router)
+    app.include_router(auth_router)
+    app.include_router(employee_router)
 
     @app.exception_handler(AuthError)
     async def auth_error(_: Request, error: AuthError) -> Response:

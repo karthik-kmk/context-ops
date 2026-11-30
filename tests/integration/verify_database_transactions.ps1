@@ -1,6 +1,7 @@
 param(
     [switch]$StageVerification,
-    [switch]$SecurityOnly
+    [switch]$SecurityOnly,
+    [switch]$ReviewBootstrap
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,11 +73,23 @@ try {
     }
     Invoke-TransactionCompose config --quiet
     Invoke-TransactionCompose up -d --wait postgres
-    if (-not $SecurityOnly) { Invoke-TransactionCompose up -d --wait valkey }
+    if (-not $SecurityOnly -and -not $ReviewBootstrap) { Invoke-TransactionCompose up -d --wait valkey }
     Invoke-TransactionCompose run --rm db-provision
     Invoke-TransactionCompose run --rm flyway migrate
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info
+    if ($ReviewBootstrap) {
+        Invoke-TransactionCompose --profile dev build backend-dev
+        docker run --rm -it --network "${project}_default" -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 -e CONTEXTOPS_MAINTENANCE_PASSWORD "${project}-backend-dev" sh
+        if ($LASTEXITCODE -ne 0) { throw 'Disposable interactive bootstrap shell failed.' }
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "SELECT t.id AS tenant_id, t.name, t.slug, t.status, u.id AS user_id, u.email, u.role, u.status AS user_status, u.must_change_password FROM identity.tenants t JOIN identity.users u ON u.tenant_id = t.id;"
+        return
+    }
+    if (-not $SecurityOnly) {
+        Invoke-TransactionCompose --profile dev build backend-dev backend
+        Invoke-TransactionCompose --profile dev run --rm -T --no-deps -e CONTEXTOPS_MAINTENANCE_PASSWORD backend-dev pytest -o cache_dir=/tmp/bootstrap-pytest-cache /verification/test_bootstrap_admin.py
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "DELETE FROM identity.users WHERE tenant_id IN (SELECT id FROM identity.tenants WHERE slug IN ('bootstrap-probe-a', 'bootstrap-probe-b')) AND email IN ('admin-a@example.invalid', 'admin-b@example.invalid'); DELETE FROM identity.tenants WHERE slug IN ('bootstrap-probe-a', 'bootstrap-probe-b');"
+    }
     if ($StageVerification -or $SecurityOnly) {
         Invoke-TransactionCompose run --rm db-provision
         Invoke-TransactionCompose run --rm flyway migrate
@@ -95,7 +108,6 @@ try {
     }
     if ($SecurityOnly) { return }
 
-    Invoke-TransactionCompose --profile dev build backend-dev backend
     if ($StageVerification) {
         # Only these disposable compatibility probes get the synthetic bootstrap login.
         $originalPgPassword = [Environment]::GetEnvironmentVariable('PGPASSWORD', 'Process')
@@ -108,8 +120,8 @@ try {
         } finally {
             [Environment]::SetEnvironmentVariable('PGPASSWORD', $originalPgPassword, 'Process')
         }
-        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check . /verification/verify_agent_commit_conflict.py
-        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check . /verification/verify_agent_commit_conflict.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check . /verification/verify_agent_commit_conflict.py /verification/test_bootstrap_admin.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check . /verification/verify_agent_commit_conflict.py /verification/test_bootstrap_admin.py
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check
     }

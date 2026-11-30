@@ -487,3 +487,65 @@ docker compose --profile dev run --rm --no-deps backend-dev mypy src
 ```
 
 Run `docker compose down` to stop the stack and retain both named volumes. To verify persistence, restart with `docker compose up -d --wait postgres valkey backend` and reconnect in DBeaver.
+
+### Bootstrap the first administrator
+
+Verify the workflow against an empty disposable PostgreSQL database before
+initializing a persistent database. From a PowerShell terminal at the repository root, run the review workflow.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -ReviewBootstrap
+```
+
+The script opens a container shell connected only to the disposable database.
+Run `contextops bootstrap-admin` in that shell. Enter a company name, slug,
+administrator email and name, then enter and confirm a synthetic password of
+15–128 characters. Password entry is hidden and preserves spaces. Expect
+`Company and administrator created.` on the first valid run. Repeat the command
+with the same details, then with different details. Both repeats should report
+`Already initialized. Existing account unchanged.` A short password or
+mismatched confirmation exits with code 2 before writing. Type `exit 0` when
+finished. The harness prints the non-secret tenant and user fields, then removes
+the disposable database. Expect one active tenant and one active administrator
+in that tenant, with `must_change_password` false.
+
+For an explicitly approved initialization of the persistent local development
+database, first confirm that Flyway has applied V001–V014 and that the
+maintenance role has been provisioned. Run either operator command below from
+the repository root. The native command defaults to `127.0.0.1:5433/contextops`.
+
+```powershell
+uv run --project apps/backend --locked contextops bootstrap-admin
+```
+
+If Windows Application Control blocks the generated console launcher, invoke
+the same CLI as a Python module.
+
+```powershell
+uv run --project apps/backend --locked python -m contextops.cli bootstrap-admin
+```
+
+With Compose, the operator container connects to the running PostgreSQL service
+on the project's internal network.
+
+```powershell
+docker compose --profile dev build backend-dev
+docker compose --profile dev run --rm --no-deps -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 backend-dev contextops bootstrap-admin
+```
+
+The command prompts for the maintenance database password separately. An
+operator process may supply `CONTEXTOPS_MAINTENANCE_PASSWORD` through its
+environment. The Compose operator command above uses the hidden prompt.
+Administrator passwords are entered at the terminal. The API continues to
+connect as `contextops_app`.
+
+The following command runs the automated regression and real-login bootstrap tests.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -StageVerification
+```
+
+Expect a passing bootstrap probe before the existing security fixtures are
+seeded. It checks rollback, concurrent initialization, idempotency, stored hash
+verification and the app role's denied access to the bootstrap function and
+password hash column.

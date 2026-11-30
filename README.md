@@ -54,7 +54,7 @@ npm run build
 npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-Open [ContextOps](http://127.0.0.1:5173/). The Overview and theme control run independently of the backend.
+Open [ContextOps](http://127.0.0.1:5173/). The normal frontend checks the backend session before rendering Overview. Follow the persistent identity setup below before starting Vite.
 
 ## Local Docker infrastructure
 
@@ -749,18 +749,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify
 
 ### Review the identity frontend with test fixtures
 
-Start the normal frontend from `apps/web`.
-
-```powershell
-npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
-```
-
-Open `http://127.0.0.1:5173/overview` or `/admin/employees`. Both redirect to
-`/login` after the session check. A valid form submission reports
-`Sign-in is unavailable in this build.` Live API integration follows in a later
-task.
-
-In a second terminal, run the separate browser fixture from `apps/web`.
+Start the separate browser fixture from `apps/web` for synthetic flows.
 
 ```powershell
 npm run dev -- --config tests/browser/vite.config.ts
@@ -797,3 +786,130 @@ Use Tab and Escape to check dialog focus and dismissal, then switch among light,
 dark, and system themes at narrow and desktop widths. Browser storage should
 contain at most the theme preference. Stop both Vite servers with Ctrl+C when
 finished.
+
+### Connect the normal frontend to the local identity API
+
+These commands are for the operator to run manually. Stop the isolated fixture
+with Ctrl+C before reviewing real integration. Run the Compose commands from
+the repository root. Keep existing database and role passwords in the ignored
+`.env`. Use `.env.example` as a reference for any missing settings.
+
+```dotenv
+CONTEXTOPS_ENV=local
+AUTH_TENANT_SLUG=your-existing-company-slug
+AUTH_CSRF_SECRET='<paste a random secret generated from at least 32 bytes>'
+AUTH_ALLOWED_ORIGINS='["http://127.0.0.1:5173"]'
+AUTH_ALLOW_INSECURE_COOKIE=true
+```
+
+Use the existing tenant slug if the database is initialized. For a fresh
+database choose the slug here and enter exactly the same slug at bootstrap.
+Generate the CSRF secret in a password manager and keep it in `.env`. The
+insecure-cookie opt-in is only for loopback HTTP during local development.
+Use `127.0.0.1` consistently in browser pages and configuration.
+
+Check the actual schema version before applying anything.
+
+```powershell
+docker compose config --quiet
+docker compose up -d --wait postgres valkey
+```
+
+If role provisioning has never been run on this volume, run
+`docker compose run --rm db-provision` before inspecting the schema.
+
+```powershell
+docker compose run --rm flyway info
+```
+
+The last recorded local startup was at V014. If info shows V015 pending,
+review the migration and apply it only after explicit operator approval.
+If all approved migrations are already applied, skip the migrate command.
+
+```powershell
+docker compose run --rm flyway migrate
+docker compose run --rm flyway validate
+docker compose run --rm flyway info
+docker compose up -d --build --wait backend
+curl.exe -i http://127.0.0.1:8000/health/ready
+```
+
+Expect successful validation at V015 or a later approved version, no pending
+migrations, and readiness HTTP 200. The backend starts after the Flyway gate
+succeeds and connects as `contextops_app`. The persistent volume stays in
+place.
+
+If the company already exists and its slug is unknown, an authorized operator
+can check `SELECT slug, status FROM identity.tenants;` in DBeaver. Bootstrap
+is only needed for an empty database and uses the existing maintenance role.
+Run one of the [administrator bootstrap commands](#bootstrap-the-first-administrator)
+interactively after explicit approval. Enter the configured company slug and
+the administrator password at the prompts. Existing company and administrator
+records are preserved by the bootstrap function.
+
+Start the normal Vite server in a separate terminal from `apps/web`.
+
+```powershell
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+Open `http://127.0.0.1:5173`. Vite forwards relative `/api/v1` requests to
+`127.0.0.1:8000` and preserves the browser Origin header. In production,
+serve the frontend and `/api/v1` on the same HTTPS origin and list that exact
+origin in `AUTH_ALLOWED_ORIGINS`. Leave Secure cookies enabled. The browser
+manages the HttpOnly session cookie. The app fetches a current CSRF token
+before each mutation and sends that token in the request header.
+
+After starting both servers, run these read-only rejection probes from
+PowerShell to verify Origin forwarding. Both use synthetic credentials and
+omit the CSRF header, so neither should attempt authentication.
+
+```powershell
+$payload = @{email='proxy-check@example.invalid'; password='synthetic origin probe password'} | ConvertTo-Json -Compress
+$auth = 'http://127.0.0.1:5173/api/v1/auth'
+$payload | curl.exe -si -H 'Origin: http://127.0.0.1:5173' -H 'Content-Type: application/json' --data-binary '@-' "$auth/login"
+$payload | curl.exe -si -H 'Origin: http://untrusted.invalid' -H 'Content-Type: application/json' --data-binary '@-' "$auth/login"
+```
+
+Expect 403 `INVALID_CSRF` for the allowed origin and 403 `ORIGIN_DENIED`
+for the foreign origin. In the browser, use this sequence to review sessions
+and employee access.
+
+1. Visit `/overview` in a fresh browser session. Expect a sign-in redirect.
+   Submit invalid credentials for a generic error. Sign in as an administrator
+   and refresh Overview. The existing session should be restored.
+2. Open Employees and use a synthetic employee for create, detail, filters,
+   pagination, role change and restore, password reset, deactivation, and
+   reactivation. Keep the latest temporary password local. It is visible only
+   in the immediate create or reset result dialog.
+3. Sign in as that employee in a separate incognito window. Expect the
+   mandatory change form, then a fresh sign-in after changing the password.
+   After signing in with the replacement, direct access to `/admin/employees`
+   is denied. From the employee browser console, inspect only the status and
+   code for a direct backend authorization check.
+
+   ```javascript
+   await fetch("/api/v1/employees", { credentials: "same-origin", cache: "no-store" })
+     .then(async (response) => ({ status: response.status, code: (await response.json()).code }))
+   ```
+
+   Expect `{status: 403, code: "ADMIN_REQUIRED"}` after changing the password.
+4. To check revocation, deactivate the synthetic employee from the admin
+   window and refresh a protected route in the employee window. Expect
+   redirection to sign-in. Confirm logout also closes protected routes and
+   survives a refresh. To review unavailable-service behavior without stopping
+   persistent services, temporarily block `/api/v1/auth/me` in browser
+   DevTools and reload. Expect a session error and retry action.
+5. In Network, check the relative identity routes and the CSRF request before
+   mutations. Browser storage should contain at most the theme preference.
+   Keep passwords, cookie values and CSRF tokens out of screenshots and logs.
+
+For database review, connect DBeaver to `127.0.0.1:5433/contextops` with the
+existing operator credentials and use the
+[non-secret employee and audit projections](#review-employee-management-in-swagger).
+The API uses port 8000 and the web app uses 5173. Stop Vite with Ctrl+C and
+stop Compose manually when finished.
+
+```powershell
+docker compose stop backend valkey postgres
+```

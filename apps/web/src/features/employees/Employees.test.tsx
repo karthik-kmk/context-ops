@@ -23,10 +23,10 @@ afterEach(() => {
 
 function directory() {
   const { employeeService } = createIdentityFixture("admin");
-  const onUnauthorized = vi.fn();
+  const onUnauthorized = vi.fn((problem: { status: number }) => problem.status === 401);
   return {
     employeeService, onUnauthorized,
-    open() { return render(<Employees service={employeeService} actorId="admin" onUnauthorized={onUnauthorized} />); },
+    open() { return render(<Employees service={employeeService} actorId="admin" onSessionProblem={onUnauthorized} />); },
   };
 }
 

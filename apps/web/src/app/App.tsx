@@ -53,11 +53,12 @@ function ProtectedShell() {
   if (state.status !== "authenticated") return <Navigate replace to="/login" />;
   const { user } = state.identity;
   if (user.must_change_password) return <Navigate replace to="/change-password" />;
-  return <AppShell key={`${user.tenant_id}:${user.id}`} user={user} onLogout={logout} />;
+  const sessionScope = `${user.tenant_id}:${user.id}:${state.identity.session_expires_at}`;
+  return <AppShell key={sessionScope} user={user} onLogout={logout} />;
 }
 
 function EmployeeRoute({ service }: { service: EmployeeService }) {
-  const { state, expire } = useAuthSession();
+  const { state, handleSessionProblem } = useAuthSession();
   if (state.status !== "authenticated") return null;
   if (state.identity.user.role !== "ADMIN") {
     return (
@@ -68,7 +69,7 @@ function EmployeeRoute({ service }: { service: EmployeeService }) {
       </>
     );
   }
-  return <Employees service={service} actorId={state.identity.user.id} onUnauthorized={expire} />;
+  return <Employees service={service} actorId={state.identity.user.id} onSessionProblem={handleSessionProblem} />;
 }
 
 type AppProps = { authService?: AuthService; employeeService?: EmployeeService };

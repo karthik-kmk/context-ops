@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, SubmitEvent } from "react";
 
 import { requestResult } from "../../shared/apiResult";
-import type { ApiResult } from "../../shared/apiResult";
+import type { ApiResult, ProblemDetails } from "../../shared/apiResult";
 import type { Role, UserResponse } from "../auth/authService";
 import { fieldValue, focusField } from "../auth/submission";
 import { employeeError } from "./employeeService";
@@ -103,10 +103,10 @@ type EmployeeDialogProps = {
   actorId: string;
   onClose: () => void;
   onSaved: () => void;
-  onUnauthorized: () => void;
+  onSessionProblem: (problem: ProblemDetails) => boolean;
 };
 
-export function EmployeeDialog({ selection, service, actorId, onClose, onSaved, onUnauthorized }: EmployeeDialogProps) {
+export function EmployeeDialog({ selection, service, actorId, onClose, onSaved, onSessionProblem }: EmployeeDialogProps) {
   const [detail, setDetail] = useState<ApiResult<UserResponse> | null>(null);
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -130,11 +130,11 @@ export function EmployeeDialog({ selection, service, actorId, onClose, onSaved, 
     const controller = new AbortController();
     void requestResult(() => service.detail(id, controller.signal)).then((result) => {
       if (controller.signal.aborted) return;
-      if (!result.ok && result.problem.status === 401) onUnauthorized();
-      else setDetail(result);
+      if (!result.ok && onSessionProblem(result.problem)) return;
+      setDetail(result);
     });
     return () => controller.abort();
-  }, [id, service, detailAttempt, onUnauthorized]);
+  }, [id, service, detailAttempt, onSessionProblem]);
 
   async function save<T>(request: () => Promise<ApiResult<T>>, complete: (value: T) => void) {
     if (inFlight.current) return;
@@ -147,8 +147,7 @@ export function EmployeeDialog({ selection, service, actorId, onClose, onSaved, 
       if (result.ok) {
         onSaved();
         complete(result.data);
-      } else if (result.problem.status === 401) onUnauthorized();
-      else setError(employeeError(result.problem, "The employee change could not be saved. Try again."));
+      } else if (!onSessionProblem(result.problem)) setError(employeeError(result.problem, "The employee change could not be saved. Try again."));
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(false);

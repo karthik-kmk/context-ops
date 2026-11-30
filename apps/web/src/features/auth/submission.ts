@@ -9,6 +9,8 @@ type SubmissionError =
   | "rate_limited"
   | "unavailable"
   | "service_unavailable"
+  | "csrf_expired"
+  | "origin_denied"
   | "unknown";
 
 export type SubmissionResult = { ok: true } | { ok: false; error: SubmissionError };

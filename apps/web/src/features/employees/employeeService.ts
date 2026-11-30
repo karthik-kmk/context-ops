@@ -40,7 +40,10 @@ export function employeeError(problem: ProblemDetails, fallback: string): string
     case "SELF_MANAGEMENT_FORBIDDEN": return "Ask another administrator to make this change.";
     case "EMPLOYEE_NOT_FOUND": return "This employee is no longer available.";
     case "INVALID_CURSOR": return "This page is no longer available. Return to the first page.";
+    case "PASSWORD_CHANGE_REQUIRED": return "Change your password to continue.";
     case "ADMIN_REQUIRED": return "Administrator access is required.";
+    case "INVALID_CSRF": return "Request verification expired. Confirm the change again.";
+    case "ORIGIN_DENIED": return "This address is not allowed to change employees.";
     case "RATE_LIMITED": return "Too many requests. Wait a minute and try again.";
     default: return fallback;
   }

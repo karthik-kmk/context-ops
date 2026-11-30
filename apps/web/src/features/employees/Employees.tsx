@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SubmitEvent } from "react";
 
 import { requestResult } from "../../shared/apiResult";
-import type { ApiResult } from "../../shared/apiResult";
+import type { ApiResult, ProblemDetails } from "../../shared/apiResult";
 import type { EmployeeStatus, Role } from "../auth/authService";
 import { displayDate, EmployeeDialog } from "./EmployeeDialog";
 import type { EmployeeSelection } from "./EmployeeDialog";
@@ -13,8 +13,8 @@ import "./employees.css";
 type Filters = { q: string; role: Role | ""; status: EmployeeStatus | "" };
 type LoadedPage = { request: EmployeeQuery; revision: number; result: ApiResult<EmployeePage> };
 
-export function Employees({ service, actorId, onUnauthorized }: {
-  service: EmployeeService; actorId: string; onUnauthorized: () => void;
+export function Employees({ service, actorId, onSessionProblem }: {
+  service: EmployeeService; actorId: string; onSessionProblem: (problem: ProblemDetails) => boolean;
 }) {
   const [filters, setFilters] = useState<Filters>({ q: "", role: "", status: "" });
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
@@ -35,11 +35,11 @@ export function Employees({ service, actorId, onUnauthorized }: {
     const controller = new AbortController();
     void requestResult(() => service.list(request, controller.signal)).then((result) => {
       if (controller.signal.aborted) return;
-      if (!result.ok && result.problem.status === 401) onUnauthorized();
-      else setLoaded({ request, revision, result });
+      if (!result.ok && onSessionProblem(result.problem)) return;
+      setLoaded({ request, revision, result });
     });
     return () => controller.abort();
-  }, [service, request, revision, onUnauthorized]);
+  }, [service, request, revision, onSessionProblem]);
 
   function applyFilters(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -136,7 +136,7 @@ export function Employees({ service, actorId, onUnauthorized }: {
       </nav>
       {selection && (
         <EmployeeDialog selection={selection} service={service} actorId={actorId}
-          onClose={closeDialog} onSaved={refresh} onUnauthorized={onUnauthorized} />
+          onClose={closeDialog} onSaved={refresh} onSessionProblem={onSessionProblem} />
       )}
     </section>
   );

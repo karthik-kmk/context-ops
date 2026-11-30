@@ -1,9 +1,10 @@
+import type { ReactNode } from "react";
 import { Outlet } from "react-router";
 
 import { ThemeSelect } from "../../components/ThemeSelect";
 import "./auth.css";
 
-export function AuthLayout() {
+export function AuthLayout({ children }: { children?: ReactNode }) {
   return (
     <div className="auth-layout">
       <header className="auth-header">
@@ -14,7 +15,7 @@ export function AuthLayout() {
         <ThemeSelect />
       </header>
       <main className="auth-main" id="main-content">
-        <div className="auth-card"><Outlet /></div>
+        <div className="auth-card">{children ?? <Outlet />}</div>
       </main>
     </div>
   );

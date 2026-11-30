@@ -20,7 +20,12 @@ function isPolicyLength(password: string): boolean {
   return length >= 15 && length <= 128;
 }
 
-export function ChangePassword({ onSubmit = unavailable }: { onSubmit?: SubmitAuth<ChangePasswordInput> }) {
+type ChangePasswordProps = {
+  onSubmit?: SubmitAuth<ChangePasswordInput>;
+  onBackToSignIn?: () => Promise<void>;
+};
+
+export function ChangePassword({ onSubmit = unavailable, onBackToSignIn }: ChangePasswordProps) {
   const [errors, setErrors] = useState<ChangePasswordErrors>({});
   const { pending, result, submit, clearResult } = useAuthSubmission(onSubmit);
 
@@ -73,7 +78,11 @@ export function ChangePassword({ onSubmit = unavailable }: { onSubmit?: SubmitAu
         {pending && <p className="sr-only" role="status">Changing password.</p>}
         <SubmissionNotice result={result} operation="change-password" />
       </form>
-      <Link className="auth-return" to="/login">Back to sign in</Link>
+      {onBackToSignIn ? (
+        <button className="auth-return" type="button" disabled={pending} onClick={() => void onBackToSignIn()}>
+          Back to sign in
+        </button>
+      ) : <Link className="auth-return" to="/login">Back to sign in</Link>}
     </>
   );
 }

@@ -107,6 +107,7 @@ Never automatically advance to another task or stage. Do not commit, push, deplo
 - Keep AI quality evaluation distinct from deterministic software correctness.
 
 ## Dependencies and infrastructure
+- Do not start development servers or leave background processes running without my explicit approval. I will start and stop servers manually. Automated tests and builds are allowed. If a temporary server is required for automated verification, terminate it after testing.
 - Free/open-source development libraries and local openly licensed models; verify licenses and compatibility before adding dependencies.
 - Gmail is an intentional external provider. No paid inference or subscriptions required for local development.
 - Local Docker Compose infrastructure first. AWS, CI/CD, IaC and production deployment are deferred.

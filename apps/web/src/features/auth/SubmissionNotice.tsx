@@ -22,6 +22,7 @@ export function SubmissionNotice({ result, operation }: SubmissionNoticeProps) {
     temporary_password_expired: "Your temporary password has expired. Ask an administrator to reset it.",
     rate_limited: "Too many attempts. Wait a minute and try again.",
     unavailable: login ? "Sign-in is unavailable in this build." : "Password changes are unavailable in this build.",
+    service_unavailable: "Authentication is temporarily unavailable. Try again.",
     unknown: login ? "Sign-in failed. Try again." : "The password change failed. Try again.",
   };
 

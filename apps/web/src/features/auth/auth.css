@@ -182,3 +182,4 @@
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
+.session-retry { margin-block-start: 1rem; }

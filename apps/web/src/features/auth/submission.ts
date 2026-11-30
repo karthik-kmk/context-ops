@@ -8,6 +8,7 @@ type SubmissionError =
   | "temporary_password_expired"
   | "rate_limited"
   | "unavailable"
+  | "service_unavailable"
   | "unknown";
 
 export type SubmissionResult = { ok: true } | { ok: false; error: SubmissionError };

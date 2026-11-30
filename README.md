@@ -746,3 +746,54 @@ a synthetic V014 identity fixture. Both projects use disposable resources.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -StageVerification
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -SecurityOnly -UpgradeFrom014
 ```
+
+### Review the identity frontend with test fixtures
+
+Start the normal frontend from `apps/web`.
+
+```powershell
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+Open `http://127.0.0.1:5173/overview` or `/admin/employees`. Both redirect to
+`/login` after the session check. A valid form submission reports
+`Sign-in is unavailable in this build.` Live API integration follows in a later
+task.
+
+In a second terminal, run the separate browser fixture from `apps/web`.
+
+```powershell
+npm run dev -- --config tests/browser/vite.config.ts
+```
+
+The fixture listens on `http://127.0.0.1:5174` and keeps synthetic session and
+directory state in memory for the current page. It runs with a separate Vite
+configuration. The normal dev server denies access to the fixture files, and
+the production bundle excludes them.
+
+| Open in the fixture | Expected behavior |
+|---|---|
+| `http://127.0.0.1:5174/admin/employees?as=admin` | Employees navigation and directory are available. |
+| `http://127.0.0.1:5174/admin/employees?as=employee` | The directory is denied and the Employees navigation link is absent. |
+| `http://127.0.0.1:5174/overview?as=mandatory` | Redirects to `/change-password` with the app shell hidden. |
+| `http://127.0.0.1:5174/login` | Sign in with `admin@example.invalid`, `employee@example.invalid`, or `mandatory@example.invalid` and the synthetic password `contextops fixture password`. |
+
+In the admin fixture, use **Next** and **Previous**, then filter by name, role,
+or status. Try **Morgan** to find Morgan Lee. Open a row with **View** to change
+its role, reset its password, deactivate it, or reactivate it. Confirm each
+operation and check the refreshed directory. Use **Add employee** to create a
+synthetic account. Reusing `employee@example.invalid` shows the duplicate email
+error. Close the create or reset result dialog and verify the temporary password
+disappears. Copying a password is an explicit clipboard action.
+
+In the mandatory-change fixture, use the synthetic password as the current
+password, enter a replacement of 15–128 characters twice, and submit. Expect
+the login screen and a fresh sign-in with the replacement. **Back to sign in**
+ends the fixture session. In the admin or employee fixture, **Sign out** returns
+to login, and using browser Back or reopening a protected path through the SPA
+keeps it closed. Reloading a URL with `?as=` seeds a new fixture for that review.
+
+Use Tab and Escape to check dialog focus and dismissal, then switch among light,
+dark, and system themes at narrow and desktop widths. Browser storage should
+contain at most the theme preference. Stop both Vite servers with Ctrl+C when
+finished.

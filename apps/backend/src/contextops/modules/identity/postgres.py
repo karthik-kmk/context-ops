@@ -82,6 +82,50 @@ class PostgresUserRepository:
             .inline()
         )
 
+    async def lock(self, tenant_id: UUID, user_id: UUID) -> bool:
+        return (
+            await self._session.scalar(
+                select(UserRow.id)
+                .where(UserRow.tenant_id == tenant_id, UserRow.id == user_id)
+                .with_for_update()
+            )
+            is not None
+        )
+
+    async def record_login(
+        self,
+        tenant_id: UUID,
+        user_id: UUID,
+        now: datetime,
+        replacement_hash: str | None,
+    ) -> None:
+        statement = (
+            update(UserRow)
+            .where(
+                UserRow.tenant_id == tenant_id,
+                UserRow.id == user_id,
+            )
+            .values(last_login_at=now, updated_at=now)
+        )
+        if replacement_hash is not None:
+            statement = statement.values(password_hash=replacement_hash)
+        await self._session.execute(statement)
+
+    async def replace_password(
+        self, tenant_id: UUID, user_id: UUID, password_hash: str, now: datetime
+    ) -> None:
+        await self._session.execute(
+            update(UserRow)
+            .where(UserRow.tenant_id == tenant_id, UserRow.id == user_id)
+            .values(
+                password_hash=password_hash,
+                must_change_password=False,
+                temporary_password_expires_at=None,
+                password_changed_at=now,
+                updated_at=now,
+            )
+        )
+
 
 class PostgresSessionRepository:
     def __init__(self, session: AsyncSession) -> None:

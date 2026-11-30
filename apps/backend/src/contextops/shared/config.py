@@ -1,6 +1,7 @@
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, StringConstraints
+from pydantic import Field, SecretStr, StringConstraints, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Host = Annotated[
@@ -42,3 +43,40 @@ class Settings(BaseSettings):
     valkey_host: Host | None = None
     valkey_port: Port = 6379
     readiness_timeout_seconds: Annotated[float, Field(ge=0.05, le=5)] = 1.0
+
+    auth_tenant_slug: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    auth_csrf_secret: SecretStr | None = Field(default=None, repr=False)
+    auth_allowed_origins: list[str] = Field(default_factory=list)
+    auth_allow_insecure_cookie: bool = False
+
+    @model_validator(mode="after")
+    def validate_auth(self) -> "Settings":
+        if self.auth_allow_insecure_cookie and self.environment != "local":
+            raise ValueError(
+                "Insecure authentication cookies require the local environment"
+            )
+        if (
+            self.auth_csrf_secret is not None
+            and len(self.auth_csrf_secret.get_secret_value().encode()) < 32
+        ):
+            raise ValueError(
+                "Authentication CSRF secret must contain at least 32 bytes"
+            )
+        if (self.auth_tenant_slug is None) != (self.auth_csrf_secret is None):
+            raise ValueError(
+                "Configure both authentication tenant slug and CSRF secret"
+            )
+        for origin in self.auth_allowed_origins:
+            parts = urlsplit(origin)
+            if (
+                parts.scheme not in ("http", "https")
+                or not parts.hostname
+                or parts.username is not None
+                or origin != f"{parts.scheme}://{parts.netloc}"
+                or "*" in origin
+                or any(char.isspace() for char in origin)
+            ):
+                raise ValueError(
+                    "Authentication origins must be explicit HTTP(S) origins"
+                )
+        return self

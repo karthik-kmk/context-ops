@@ -31,7 +31,7 @@ Complete database provisioning and Flyway migration below before first startup. 
 
 ```powershell
 uv sync --project apps/backend --locked
-uv run --project apps/backend python -m uvicorn contextops.main:app --host 127.0.0.1 --port 8000 --no-access-log --loop asyncio:SelectorEventLoop
+uv run --project apps/backend python -m uvicorn contextops.main:app --host 127.0.0.1 --port 8000 --no-access-log --no-proxy-headers --loop asyncio:SelectorEventLoop
 ```
 
 Settings accept `CONTEXTOPS_ENV` (`local`, `test`, or `production`), uppercase `LOG_LEVEL`, and `READINESS_TIMEOUT_SECONDS` (0.05 to 5, default 1). The backend uses `contextops_app` and `CONTEXTOPS_APP_PASSWORD`. PostgreSQL defaults to `127.0.0.1:5433` and database `contextops`. Set `POSTGRES_HOST`, `POSTGRES_PORT`, or `POSTGRES_DB` to override the address. The native Valkey probe is unavailable by default because Valkey has no host port. Compose supplies `VALKEY_HOST=valkey`, `VALKEY_PORT=6379`, and `POSTGRES_HOST=postgres` with `POSTGRES_PORT=5432`. Use Compose to verify both dependencies together.
@@ -549,3 +549,82 @@ Expect a passing bootstrap probe before the existing security fixtures are
 seeded. It checks rollback, concurrent initialization, idempotency, stored hash
 verification and the app role's denied access to the bootstrap function and
 password hash column.
+
+### Review the authentication API
+
+From the repository root, start a disposable stack and an interactive operator
+shell. It uses loopback port 18003 and a new database volume.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -ReviewAuth
+```
+
+Inside the operator shell, run `contextops bootstrap-admin`. Use the company slug
+`auth-review`, email `review-admin@example.invalid`, and password
+`disposable password one`. Use any company and administrator names. Keep this
+shell open while running the API checks from a second PowerShell terminal.
+The passwords below are for this disposable fixture.
+
+```powershell
+$base = 'http://127.0.0.1:18003'
+$auth = "$base/api/v1/auth"
+$jar = New-TemporaryFile
+$email = 'review-admin@example.invalid'
+$old = 'disposable password one'
+$new = 'disposable password two'
+function Get-ReviewCsrf {
+    (curl.exe -fsS -b $jar.FullName -c $jar.FullName "$auth/csrf" | ConvertFrom-Json).csrf_token
+}
+function Send-ReviewLogin([string]$password) {
+    $csrf = Get-ReviewCsrf
+    @{email=$email; password=$password} | ConvertTo-Json -Compress |
+        curl.exe -si -b $jar.FullName -c $jar.FullName -H "Origin: $base" -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' --data-binary '@-' "$auth/login"
+}
+try {
+    curl.exe -si "$base/health/ready"
+    curl.exe -si "$auth/me"
+    Send-ReviewLogin 'incorrect disposable password'
+    Send-ReviewLogin $old
+    curl.exe -si -b $jar.FullName "$auth/me"
+    curl.exe -si -X POST -b $jar.FullName -H "Origin: $base" "$auth/logout"
+    $csrf = Get-ReviewCsrf
+    curl.exe -si -X POST -b $jar.FullName -H 'Origin: http://untrusted.invalid' -H "X-CSRF-Token: $csrf" "$auth/logout"
+    # Keep the original cookie jar temporarily to prove the server revoked it.
+    curl.exe -si -X POST -b $jar.FullName -H "Origin: $base" -H "X-CSRF-Token: $csrf" "$auth/logout"
+    curl.exe -si -b $jar.FullName "$auth/me"
+    Send-ReviewLogin $old
+    $csrf = Get-ReviewCsrf
+    @{current_password=$old; new_password=$new} | ConvertTo-Json -Compress |
+        curl.exe -si -b $jar.FullName -H "Origin: $base" -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' --data-binary '@-' "$auth/change-password"
+    curl.exe -si -b $jar.FullName "$auth/me"
+    Send-ReviewLogin $old
+    Send-ReviewLogin $new
+} finally {
+    Remove-Item -LiteralPath $jar.FullName
+}
+```
+
+Expect readiness 200, anonymous me 401, wrong-password login 401 with
+`INVALID_CREDENTIALS`, valid login and me 200, missing CSRF and foreign origin
+403, logout 204, and old-cookie me 401. Password change returns 204, the prior
+session and password return 401, and the new password returns 200. This sequence
+uses five login attempts. Wait 60 seconds before retrying if you receive 429.
+Type `exit 0` in the operator shell to remove the disposable services and volume.
+
+The automated integration fixture tests mandatory password change against an
+authenticated dependency that protects application routes. It also checks idle
+and absolute expiry, session touch throttling, concurrent password changes,
+cross-tenant isolation, and Valkey rate limiting and outage behavior.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -StageVerification
+```
+
+For persistent local development, initialize the administrator only after
+explicit operator approval using the native or Compose bootstrap command above.
+Set `AUTH_TENANT_SLUG` to the bootstrap slug, `AUTH_CSRF_SECRET` to a randomly
+generated secret of at least 32 bytes, and `AUTH_ALLOWED_ORIGINS` to a JSON array
+of exact browser origins. For example, a local browser app at
+`http://127.0.0.1:5173` uses `AUTH_ALLOWED_ORIGINS=["http://127.0.0.1:5173"]`.
+Set `AUTH_ALLOW_INSECURE_COOKIE=true` only for local HTTP. Keep Secure cookies
+enabled for HTTPS. The runtime ignores forwarded client-IP headers by default.

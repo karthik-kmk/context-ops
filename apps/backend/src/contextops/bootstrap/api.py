@@ -2,7 +2,10 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TypedDict
 
+from anyio import to_thread
 from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from redis.asyncio import Redis
 
 from contextops.bootstrap.health import (
     Liveness,
@@ -11,6 +14,11 @@ from contextops.bootstrap.health import (
     ReadinessProbes,
     open_readiness_probes,
 )
+from contextops.modules.identity.auth import Authentication, AuthError
+from contextops.modules.identity.auth_api import AuthHttp, problem, router
+from contextops.modules.identity.auth_postgres import PostgresAuthStore
+from contextops.modules.identity.auth_security import CsrfTokens, ValkeyLoginLimiter
+from contextops.modules.identity.password_hashing import Argon2idPasswordHasher
 from contextops.shared.config import Settings
 from contextops.shared.database import (
     UnitOfWork,
@@ -23,6 +31,7 @@ from contextops.shared.observability.request_logging import RequestLoggingMiddle
 class LifespanState(TypedDict):
     readiness_probes: ReadinessProbes
     unit_of_work: UnitOfWork | None
+    auth_http: AuthHttp | None
 
 
 def create_app(
@@ -45,10 +54,56 @@ def create_app(
             probes = await resources.enter_async_context(
                 open_readiness_probes(settings, engine, postgres_probe, valkey_probe)
             )
-            yield {"readiness_probes": probes, "unit_of_work": unit_of_work}
+            auth_http = None
+            slug, secret = settings.auth_tenant_slug, settings.auth_csrf_secret
+            if unit_of_work is not None and slug is not None and secret is not None:
+                valkey = None
+                if settings.valkey_host is not None:
+                    valkey = Redis(
+                        host=settings.valkey_host,
+                        port=settings.valkey_port,
+                        protocol=2,
+                        socket_connect_timeout=1.0,
+                        socket_timeout=1.0,
+                    )
+                    resources.push_async_callback(valkey.aclose)
+                key = secret.get_secret_value().encode()
+                hasher = Argon2idPasswordHasher()
+                dummy_hash = await to_thread.run_sync(
+                    hasher.hash, "contextops-dummy-verification-password"
+                )
+                auth_http = AuthHttp(
+                    Authentication(
+                        PostgresAuthStore(unit_of_work, slug),
+                        hasher,
+                        ValkeyLoginLimiter(valkey, key, slug),
+                        dummy_hash,
+                    ),
+                    CsrfTokens(key),
+                    frozenset(settings.auth_allowed_origins),
+                    not settings.auth_allow_insecure_cookie,
+                )
+            yield {
+                "readiness_probes": probes,
+                "unit_of_work": unit_of_work,
+                "auth_http": auth_http,
+            }
 
     app = FastAPI(title="ContextOps API", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.auth_allowed_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID"],
+        expose_headers=["X-Request-ID"],
+    )
     app.add_middleware(RequestLoggingMiddleware, log_level=settings.log_level)
+    app.include_router(router)
+
+    @app.exception_handler(AuthError)
+    async def auth_error(_: Request, error: AuthError) -> Response:
+        return problem(error)
 
     @app.get("/health/live", tags=["health"])
     async def live() -> Liveness:

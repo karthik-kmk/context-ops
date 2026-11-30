@@ -3,6 +3,7 @@ name = "contextops"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "anyio==4.16.0",
     "argon2-cffi==25.1.0",
     "fastapi>=0.115,<1",
     "pydantic>=2.10,<3",

@@ -1,7 +1,8 @@
 param(
     [switch]$StageVerification,
     [switch]$SecurityOnly,
-    [switch]$ReviewBootstrap
+    [switch]$ReviewBootstrap,
+    [switch]$ReviewAuth
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,7 @@ services:
       CONTEXTOPS_ENV: test
       CONTEXTOPS_DATABASE_INTEGRATION: "1"
       POSTGRES_HOST: postgres
+      VALKEY_HOST: valkey
       POSTGRES_PORT: "5432"
       CONTEXTOPS_APP_PASSWORD: ${CONTEXTOPS_APP_PASSWORD:?Set a disposable app password}
   db-provision:
@@ -62,6 +64,19 @@ assert probe('ready') == (expected, {
 print(f'Liveness 200, readiness {expected}, expected dependency status')
 '@
 
+if ($ReviewAuth) {
+    $override = $override.Replace('  backend:' + [char]10 + '    ports: !reset []', @"
+  backend:
+    ports: !override ["127.0.0.1:18003:8000"]
+    environment:
+      CONTEXTOPS_ENV: local
+      AUTH_TENANT_SLUG: auth-review
+      AUTH_CSRF_SECRET: $([guid]::NewGuid().ToString('N'))$([guid]::NewGuid().ToString('N'))
+      AUTH_ALLOWED_ORIGINS: '["http://127.0.0.1:18003"]'
+      AUTH_ALLOW_INSECURE_COOKIE: "true"
+"@)
+}
+
 $passwordKeys = @('POSTGRES_PASSWORD', 'CONTEXTOPS_MIGRATOR_PASSWORD', 'CONTEXTOPS_APP_PASSWORD',
                   'CONTEXTOPS_WORKER_PASSWORD', 'CONTEXTOPS_MAINTENANCE_PASSWORD')
 $originalPasswords = @{}
@@ -78,8 +93,12 @@ try {
     Invoke-TransactionCompose run --rm flyway migrate
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info
-    if ($ReviewBootstrap) {
+    if ($ReviewBootstrap -or $ReviewAuth) {
         Invoke-TransactionCompose --profile dev build backend-dev
+        if ($ReviewAuth) {
+            Invoke-TransactionCompose up -d --build --wait backend
+            'Disposable auth API at http://127.0.0.1:18003. Keep this shell open until the HTTP checks finish.'
+        }
         docker run --rm -it --network "${project}_default" -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 -e CONTEXTOPS_MAINTENANCE_PASSWORD "${project}-backend-dev" sh
         if ($LASTEXITCODE -ne 0) { throw 'Disposable interactive bootstrap shell failed.' }
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "SELECT t.id AS tenant_id, t.name, t.slug, t.status, u.id AS user_id, u.email, u.role, u.status AS user_status, u.must_change_password FROM identity.tenants t JOIN identity.users u ON u.tenant_id = t.id;"

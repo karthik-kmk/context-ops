@@ -90,3 +90,29 @@ describe("theme", () => {
     expect(localStorage.getItem(themeStorageKey)).toBe("system");
   });
 });
+
+
+describe("standalone authentication routes", () => {
+  it.each([
+    ["/login", "Sign in"],
+    ["/change-password", "Change password"],
+  ])("renders %s outside the application shell", (path, heading) => {
+    renderApp(path);
+    expect(screen.getByRole("main").contains(screen.getByRole("heading", { name: heading }))).toBe(true);
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Theme"), { target: { value: "dark" } });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("reports live sign-in as unavailable and leaves browser storage empty", async () => {
+    renderApp("/login");
+    fireEvent.change(screen.getByLabelText("Work email"), { target: { value: "employee@example.invalid" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "synthetic password phrase" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe("Sign-in is unavailable in this build.");
+    expect(screen.queryByRole("heading", { name: "Overview" })).toBeNull();
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+  });
+});

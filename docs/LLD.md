@@ -74,6 +74,8 @@ Version states PENDING/PROCESSING/READY/FAILED/SUPERSEDED/CANCELLED. Logical doc
 
 Ports: document/chunk repositories, storage, parser, shared embedding provider. Use cases upload/ingest/list/get/download/delete/retry/reindex/cleanup. Routes `/api/v1/documents` and `/{id}` with download/retry/reindex subroutes.
 
+The document version repository lists history through the V016 metadata function using the authenticated transaction identity. The latest metadata entry supplies ingestion status. The active version remains a separate, scoped READY read for the document summary and its file size.
+
 ## 4. Retrieval, generation and conversational RAG
 
 Custom RAG, not LangChain/LlamaIndex RAG chains. `RetrieveKnowledge` returns evidence without generation; `AnswerQuestion` generates grounded response. Agent calls internal application tool `search_knowledge`, not MCP or nested LLM. Shared embedding and LLM contracts; retrieval owns query rewriting, hybrid search, RRF, context assembly, citation validation.

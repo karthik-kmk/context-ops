@@ -408,7 +408,7 @@ git check-ignore .env
 git ls-files .env
 ```
 
-Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables, 77 policies at V014 or 84 at V015, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
+Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables, 77 policies at V014, 84 at V015, or 85 at V016, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
 
 ### Verify the restricted database runtime
 

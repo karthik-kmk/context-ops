@@ -66,6 +66,8 @@ continue to observe cancellation markers and reauthorize work before dispatch.
 - Index documents tenant/created DESC, tenant/owner, tenant/visibility; versions tenant/status; chunks tenant/document and version/position.
 - Both retrieval branches restrict tenant, visibility, deleted_at IS NULL, active version and READY before candidate return. Stage chunks in batches; activate under document lock and valid job fence, swap active version and supersede old in one transaction. Failed reindex preserves old active version. Delete immediately excludes document, then cleanup source/chunks. Retain minimal version metadata for citations. Model change requires controlled reindex; never mix incompatible active embedding spaces.
 
+V016 adds `knowledge.list_document_version_metadata(uuid, integer, integer)` for `contextops_app`. It returns one authorized document's version metadata in descending version-number order with an exclusive before-version cursor. The function caps each request at 101 rows to support a 100-item API page and cursor lookahead. A dedicated SELECT policy for the existing NOLOGIN lifecycle definer requires an active tenant identity and a non-deleted company document or a private document owned by that identity. The definer receives only the columns required for the projection, including the document's active-version pointer. The metadata includes ingestion status and a READY-and-active flag. It omits original filenames, storage keys, checksums, ingestion config, and chunk content. Existing runtime version-row and chunk policies continue to govern full-row and retrieval access.
+
 ## 4. Agent (5 tables)
 
 ### agent.conversations
@@ -255,6 +257,7 @@ Configurable development defaults, not regulatory guarantees. Cleanup dependency
 | V013 | row_level_security |
 | V014 | database_grants |
 | V015 | employee_lifecycle |
+| V016 | document_version_metadata |
 
 Add circular and cross-module FKs after referenced tables exist. Deferred current-version constraints where needed. Privileged extension provisioning if required by installation. Separate development seeds. Flyway one-shot Compose service after PostgreSQL health; API/workers/dispatcher/MCP start only on success. Applied migrations immutable; forward fixes, checksum validation, clean disabled for persistent environments. Integration tests use identical migrations. Pin checkpoint library version and verify its internal migration history compatibility. Verify Flyway Community distribution/version compatibility before implementation.
 

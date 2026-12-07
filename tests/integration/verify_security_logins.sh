@@ -24,7 +24,7 @@ BEGIN
         RAISE EXCEPTION 'Unexpected schema ownership';
     END IF;
     IF (SELECT count(*) FROM pg_policies
-        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 84 THEN
+        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 85 THEN
         RAISE EXCEPTION 'Unexpected application policy count';
     END IF;
     IF (SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
@@ -58,6 +58,21 @@ BEGIN
        OR has_function_privilege('contextops_worker', 'identity.invalidate_deactivated_employee_work(uuid)', 'EXECUTE')
        OR NOT has_function_privilege('contextops_app', 'identity.invalidate_deactivated_employee_work(uuid)', 'EXECUTE')
     THEN RAISE EXCEPTION 'Unexpected employee lifecycle function privileges'; END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_proc AS p
+        WHERE p.oid = 'knowledge.list_document_version_metadata(uuid, integer, integer)'::regprocedure
+          AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog']
+          AND pg_get_userbyid(p.proowner) = 'contextops_lifecycle_definer'
+    ) OR NOT has_function_privilege('contextops_app',
+         'knowledge.list_document_version_metadata(uuid, integer, integer)', 'EXECUTE')
+      OR has_function_privilege('contextops_worker',
+         'knowledge.list_document_version_metadata(uuid, integer, integer)', 'EXECUTE')
+      OR has_function_privilege('contextops_maintenance',
+         'knowledge.list_document_version_metadata(uuid, integer, integer)', 'EXECUTE')
+      OR has_column_privilege('contextops_lifecycle_definer', 'knowledge.document_versions', 'storage_key', 'SELECT')
+      OR has_column_privilege('contextops_lifecycle_definer', 'knowledge.document_versions', 'ingestion_config', 'SELECT')
+      OR has_column_privilege('contextops_lifecycle_definer', 'knowledge.document_versions', 'checksum', 'SELECT')
+    THEN RAISE EXCEPTION 'Unexpected version metadata function privileges'; END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'knowledge'
         AND tablename = 'document_chunks' AND policyname = 'chunks_retrieval_read' AND cmd = 'SELECT')
         OR NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'knowledge'

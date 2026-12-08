@@ -1,7 +1,14 @@
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, StringConstraints, model_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Host = Annotated[
@@ -43,11 +50,21 @@ class Settings(BaseSettings):
     valkey_host: Host | None = None
     valkey_port: Port = 6379
     readiness_timeout_seconds: Annotated[float, Field(ge=0.05, le=5)] = 1.0
+    document_storage_root: Path | None = None
 
     auth_tenant_slug: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     auth_csrf_secret: SecretStr | None = Field(default=None, repr=False)
     auth_allowed_origins: list[str] = Field(default_factory=list)
     auth_allow_insecure_cookie: bool = False
+
+    @field_validator("document_storage_root")
+    @classmethod
+    def validate_document_storage_root(cls, root: Path | None) -> Path | None:
+        if root is not None and (
+            not root.is_absolute() or ".." in root.parts or root == Path(root.anchor)
+        ):
+            raise ValueError("Document storage root must be an absolute directory")
+        return root
 
     @model_validator(mode="after")
     def validate_auth(self) -> "Settings":

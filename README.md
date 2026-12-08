@@ -4,6 +4,105 @@ ContextOps is a planned enterprise knowledge and Gmail assistant. Employees will
 
 The repository currently contains the project foundation and design documents. The FastAPI backend skeleton runs locally.
 
+### Document source storage
+
+The Linux backend uses the private `document_data` Compose volume mounted at
+`/var/lib/contextops/documents`. The image initializes the directory for UID
+and GID 10001. Keep the named volume when replacing containers. For a native
+Linux backend, create a directory outside the checkout with mode `0700` owned
+by the runtime user and set `DOCUMENT_STORAGE_ROOT` to its absolute path. Use
+the Linux container for document storage on Windows. This task adds no HTTP
+file-serving route.
+
+PDF storage enforces the 25,000,000-byte limit and signature during upload.
+Structural, encryption, page-count, and text checks run separately for
+ingestion. Each validator instance allows two parser subprocesses at a time.
+Each child has a five-second CPU limit, a ten-second wall timeout, and a
+512 MiB address-space limit. The private temporary spool needs up to 25 MB
+per active check. Parser validation checks supported structure and text
+availability. It provides no malware scan or guarantee that later extraction
+will succeed. The child runs with the backend OS user's permissions.
+
+Run the focused tests in the Linux development image from the repository root.
+
+```powershell
+docker compose --profile dev build backend-dev
+docker compose --profile dev run --rm --no-deps backend-dev pytest tests/unit/test_document_storage.py
+```
+
+### Review document upload
+
+Run the disposable regression harness from the repository root.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -StageVerification -UpgradeFrom014
+```
+
+For an interactive review, run the same script with `-ReviewAuth` in place of
+those switches. The script rebuilds the backend and starts an isolated stack
+at `http://127.0.0.1:18003`. Follow **Review the authentication API** below to
+bootstrap and log in as the synthetic administrator. In Swagger at
+`http://127.0.0.1:18003/docs`, fetch a fresh CSRF token after login. Under
+**documents**, choose a small synthetic text PDF, set `visibility` to
+`COMPANY`, and send `X-CSRF-Token` and a fresh `Idempotency-Key`.
+
+The same request can be sent from PowerShell using the `$jar`, `$base`, and
+`Get-ReviewCsrf` setup in **Review the authentication API**. Export any short
+synthetic text document as a PDF and select it when prompted. Use the
+disposable Compose project name from `docker compose ls`.
+
+```powershell
+$pdf = (Resolve-Path -LiteralPath (Read-Host 'Path to a small synthetic text PDF')).Path
+$key = [guid]::NewGuid().ToString('N')
+$csrf = Get-ReviewCsrf
+$result = curl.exe -fsS -b $jar.FullName -H "Origin: $base" -H "X-CSRF-Token: $csrf" `
+    -H "Idempotency-Key: $key" -F "file=@$pdf;type=application/pdf" `
+    -F 'visibility=COMPANY' "$base/api/v1/documents" | ConvertFrom-Json
+$result
+```
+
+Expect 202, a document `Location` header, and a `PENDING` receipt with a null
+active version. Reissue the same command with the same key for an identical
+receipt. Change the name while keeping that key to verify 409. Upload a text
+file with the PDF MIME type and a new key to verify
+`INVALID_PDF_SIGNATURE`. Use a fresh key and the employee session created in
+**Review employee management in Swagger** to verify that a company upload
+returns 403 and a private upload returns 202 after password change.
+
+Verify the successful receipt inside the disposable project. These queries
+project identifiers and lifecycle fields only. They use the bootstrap
+database login through the container's local socket.
+
+```powershell
+$project = Read-Host 'Disposable contextops-transactions project name'
+if ($project -notmatch '^contextops-transactions-[a-f0-9]{12}$') { throw 'Use the disposable review project' }
+$documentId = [guid]$result.id
+$versionId = [guid]$result.latest_version_id
+$sql = @'
+SELECT id, tenant_id, owner_user_id, visibility, active_version_id
+FROM knowledge.documents WHERE id = :'document_id';
+SELECT id, version_number, status, file_size_bytes
+FROM knowledge.document_versions WHERE id = :'version_id' AND document_id = :'document_id';
+SELECT j.id, j.job_type, j.status, j.queue_name, o.event_type, o.status AS outbox_status
+FROM infra.jobs j JOIN infra.outbox_events o ON o.job_id = j.id
+WHERE j.resource_id = :'version_id';
+SELECT event_type, outcome FROM audit.events WHERE resource_id = :'document_id';
+SELECT count(*) AS chunks FROM knowledge.document_chunks WHERE document_id = :'document_id';
+'@
+$sql | docker exec -i "$project-postgres-1" psql -X -U contextops_admin -d contextops `
+    -v ON_ERROR_STOP=1 -v "document_id=$documentId" -v "version_id=$versionId"
+$tenant = (curl.exe -fsS -b $jar.FullName "$base/api/v1/auth/me" | ConvertFrom-Json).tenant.id
+docker exec "$project-backend-1" test -f "/var/lib/contextops/documents/tenants/$tenant/documents/$documentId/$versionId/source.pdf"
+$LASTEXITCODE
+```
+
+Expect one initial version, one pending ingestion job, one pending outbox
+event, one successful upload audit event, zero chunks, and a file check exit
+code of 0. Failed requests should leave these counts unchanged. Run the file
+check with the administrator cookie jar used for the successful receipt.
+Remove the temporary cookie jar and type `exit 0` in the operator shell to
+remove the disposable project and its volumes.
+
 ## Planned stack
 
 - Python 3.12, FastAPI, SQLAlchemy, Celery, and Valkey for the backend and workers
@@ -408,7 +507,7 @@ git check-ignore .env
 git ls-files .env
 ```
 
-Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables, 77 policies at V014, 84 at V015, or 85 at V016, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
+Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables through V016 and 26 at V017. Expect 77 policies at V014, 84 at V015, 85 at V016, or 87 at V017, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
 
 ### Verify the restricted database runtime
 

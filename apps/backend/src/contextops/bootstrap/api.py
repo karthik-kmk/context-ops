@@ -14,6 +14,12 @@ from contextops.bootstrap.health import (
     ReadinessProbes,
     open_readiness_probes,
 )
+from contextops.modules.documents.local_storage import LocalDocumentStorage
+from contextops.modules.documents.storage import DocumentStorage
+from contextops.modules.documents.upload import UploadDocument
+from contextops.modules.documents.upload_api import DocumentUploadHttp
+from contextops.modules.documents.upload_api import router as document_router
+from contextops.modules.documents.upload_postgres import PostgresUploadStore
 from contextops.modules.identity.auth import Authentication, AuthError
 from contextops.modules.identity.auth_api import AuthHttp, problem
 from contextops.modules.identity.auth_api import router as auth_router
@@ -22,6 +28,7 @@ from contextops.modules.identity.auth_security import (
     CsrfTokens,
     ValkeyEmployeeLimiter,
     ValkeyLoginLimiter,
+    ValkeyUserLimiter,
 )
 from contextops.modules.identity.employee_cursor import EmployeeCursor
 from contextops.modules.identity.employees import EmployeeManagement
@@ -43,6 +50,8 @@ class LifespanState(TypedDict):
     unit_of_work: UnitOfWork | None
     auth_http: AuthHttp | None
     employee_http: EmployeeHttp | None
+    document_storage: DocumentStorage | None
+    document_upload_http: DocumentUploadHttp | None
 
 
 def create_app(
@@ -56,6 +65,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[LifespanState]:
         async with AsyncExitStack() as resources:
+            storage_root = settings.document_storage_root
+            document_storage = (
+                LocalDocumentStorage(storage_root) if storage_root is not None else None
+            )
             engine = None
             unit_of_work = None
             if settings.postgres_password is not None:
@@ -67,6 +80,7 @@ def create_app(
             )
             auth_http = None
             employee_http = None
+            document_upload_http = None
             slug, secret = settings.auth_tenant_slug, settings.auth_csrf_secret
             if unit_of_work is not None and slug is not None and secret is not None:
                 valkey = None
@@ -100,11 +114,27 @@ def create_app(
                     EmployeeCursor(key),
                     ValkeyEmployeeLimiter(valkey, key),
                 )
+                if document_storage is not None:
+                    document_upload_http = DocumentUploadHttp(
+                        UploadDocument(
+                            document_storage, PostgresUploadStore(unit_of_work)
+                        ),
+                        ValkeyUserLimiter(
+                            valkey,
+                            key,
+                            namespace="document-upload",
+                            limit=10,
+                            unavailable_code="UPLOAD_UNAVAILABLE",
+                            unavailable_detail="Document upload is temporarily unavailable.",
+                        ),
+                    )
             yield {
                 "readiness_probes": probes,
                 "unit_of_work": unit_of_work,
                 "auth_http": auth_http,
                 "employee_http": employee_http,
+                "document_storage": document_storage,
+                "document_upload_http": document_upload_http,
             }
 
     app = FastAPI(title="ContextOps API", version="0.1.0", lifespan=lifespan)
@@ -113,12 +143,18 @@ def create_app(
         allow_origins=settings.auth_allowed_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH"],
-        allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID"],
-        expose_headers=["X-Request-ID"],
+        allow_headers=[
+            "Content-Type",
+            "X-CSRF-Token",
+            "X-Request-ID",
+            "Idempotency-Key",
+        ],
+        expose_headers=["X-Request-ID", "Location"],
     )
     app.add_middleware(RequestLoggingMiddleware, log_level=settings.log_level)
     app.include_router(auth_router)
     app.include_router(employee_router)
+    app.include_router(document_router)
 
     @app.exception_handler(AuthError)
     async def auth_error(_: Request, error: AuthError) -> Response:

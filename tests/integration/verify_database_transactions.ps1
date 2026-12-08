@@ -31,6 +31,7 @@ services:
       VALKEY_HOST: valkey
       POSTGRES_PORT: "5432"
       CONTEXTOPS_APP_PASSWORD: ${CONTEXTOPS_APP_PASSWORD:?Set a disposable app password}
+      CONTEXTOPS_TEST_ADMIN_PASSWORD: ${POSTGRES_PASSWORD:?Set a disposable fixture password}
   db-provision:
     volumes:
       - ./tests/integration:/verification:ro

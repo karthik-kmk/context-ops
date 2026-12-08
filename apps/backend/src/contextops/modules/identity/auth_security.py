@@ -94,30 +94,49 @@ class ValkeyLoginLimiter:
         return f"contextops:login:{category}:{digest.hexdigest()}"
 
 
-class ValkeyEmployeeLimiter:
-    def __init__(self, client: Redis | None, key: bytes) -> None:
+class ValkeyUserLimiter:
+    def __init__(
+        self,
+        client: Redis | None,
+        key: bytes,
+        *,
+        namespace: str,
+        limit: int,
+        unavailable_code: str,
+        unavailable_detail: str,
+    ) -> None:
         self._client = client
         self._key = key
+        self._namespace = namespace
+        self._limit = limit
+        self._unavailable_code = unavailable_code
+        self._unavailable_detail = unavailable_detail
 
     async def check(self, tenant_id: UUID, user_id: UUID) -> None:
         if self._client is None:
-            raise AuthError(
-                503,
-                "EMPLOYEE_UNAVAILABLE",
-                "Employee management is temporarily unavailable.",
-            )
+            raise AuthError(503, self._unavailable_code, self._unavailable_detail)
         digest = hmac.digest(
-            self._key, f"employee:{tenant_id}:{user_id}".encode(), "sha256"
+            self._key, f"{self._namespace}:{tenant_id}:{user_id}".encode(), "sha256"
         ).hex()
         try:
             allowed = await self._client.eval(
-                _RATE_LIMIT, 1, f"contextops:employee:{digest}", 120
+                _RATE_LIMIT, 1, f"contextops:{self._namespace}:{digest}", self._limit
             )
         except RedisError:
             raise AuthError(
-                503,
-                "EMPLOYEE_UNAVAILABLE",
-                "Employee management is temporarily unavailable.",
+                503, self._unavailable_code, self._unavailable_detail
             ) from None
         if allowed != 1:
             raise AuthError(429, "RATE_LIMITED", "Too many requests. Try again later.")
+
+
+class ValkeyEmployeeLimiter(ValkeyUserLimiter):
+    def __init__(self, client: Redis | None, key: bytes) -> None:
+        super().__init__(
+            client,
+            key,
+            namespace="employee",
+            limit=120,
+            unavailable_code="EMPLOYEE_UNAVAILABLE",
+            unavailable_detail="Employee management is temporarily unavailable.",
+        )

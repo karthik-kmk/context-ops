@@ -15,6 +15,7 @@ from .domain import (
     Visibility,
 )
 from .models import DocumentRow, VersionRow
+from .storage import source_key
 
 
 def _visible() -> ColumnElement[bool]:
@@ -158,7 +159,7 @@ class PostgresDocumentVersionRepository:
         )
         if tenant_id is None:
             raise PermissionError("Document is unavailable for version creation")
-        key = f"tenants/{tenant_id}/documents/{version.document_id}/{version.id}/source.pdf"
+        key = source_key(tenant_id, version.document_id, version.id)
         statement = insert(VersionRow).values(
             id=version.id,
             tenant_id=tenant_id,

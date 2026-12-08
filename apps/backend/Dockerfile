@@ -26,6 +26,7 @@ RUN uv sync --locked --no-dev --no-editable
 
 FROM base AS runtime
 COPY --from=runtime-build /app/.venv /app/.venv
+RUN install -d -o contextops -g contextops -m 0700 /var/lib/contextops/documents
 USER contextops
 EXPOSE 8000
 CMD ["uvicorn", "contextops.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"]

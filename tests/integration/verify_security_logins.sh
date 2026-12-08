@@ -24,13 +24,13 @@ BEGIN
         RAISE EXCEPTION 'Unexpected schema ownership';
     END IF;
     IF (SELECT count(*) FROM pg_policies
-        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 85 THEN
+        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 87 THEN
         RAISE EXCEPTION 'Unexpected application policy count';
     END IF;
     IF (SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')
           AND c.relkind = 'r' AND c.relname <> 'checkpoint_migrations'
-          AND c.relrowsecurity AND c.relforcerowsecurity) <> 25 THEN
+          AND c.relrowsecurity AND c.relforcerowsecurity) <> 26 THEN
         RAISE EXCEPTION 'Unexpected ENABLE/FORCE RLS table coverage';
     END IF;
     IF EXISTS (

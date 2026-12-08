@@ -13,6 +13,8 @@ dependencies = [
     "sqlalchemy[asyncio]==2.0.58",
     "structlog>=25.4,<27",
     "uvicorn>=0.34,<1",
+    "pypdf==7.3.0",
+    "python-multipart==0.0.34",
 ]
 
 [project.scripts]

@@ -68,6 +68,8 @@ continue to observe cancellation markers and reauthorize work before dispatch.
 
 V016 adds `knowledge.list_document_version_metadata(uuid, integer, integer)` for `contextops_app`. It returns one authorized document's version metadata in descending version-number order with an exclusive before-version cursor. The function caps each request at 101 rows to support a 100-item API page and cursor lookahead. A dedicated SELECT policy for the existing NOLOGIN lifecycle definer requires an active tenant identity and a non-deleted company document or a private document owned by that identity. The definer receives only the columns required for the projection, including the document's active-version pointer. The metadata includes ingestion status and a READY-and-active flag. It omits original filenames, storage keys, checksums, ingestion config, and chunk content. Existing runtime version-row and chunk policies continue to govern full-row and retrieval access.
 
+V017 adds `knowledge.document_upload_requests` with an owner-scoped unique key and a composite reference to the initial version. It stores the SHA-256 key digest, versioned request fingerprint, and immutable receipt fields. An upload transaction serializes the tenant/user/key with a transaction-local advisory lock and commits the receipt with the document, version, job, outbox, and audit rows. The ingestion job targets the version ID, allows three attempts, and emits a `job.requested` outbox row with the existing ID-only payload. Application access to the receipt table is limited to SELECT and INSERT under forced RLS. Keep receipts through job retention so retries cannot reopen a completed upload.
+
 ## 4. Agent (5 tables)
 
 ### agent.conversations
@@ -258,6 +260,7 @@ Configurable development defaults, not regulatory guarantees. Cleanup dependency
 | V014 | database_grants |
 | V015 | employee_lifecycle |
 | V016 | document_version_metadata |
+| V017 | document_upload_requests |
 
 Add circular and cross-module FKs after referenced tables exist. Deferred current-version constraints where needed. Privileged extension provisioning if required by installation. Separate development seeds. Flyway one-shot Compose service after PostgreSQL health; API/workers/dispatcher/MCP start only on success. Applied migrations immutable; forward fixes, checksum validation, clean disabled for persistent environments. Integration tests use identical migrations. Pin checkpoint library version and verify its internal migration history compatibility. Verify Flyway Community distribution/version compatibility before implementation.
 

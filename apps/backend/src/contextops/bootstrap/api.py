@@ -14,6 +14,11 @@ from contextops.bootstrap.health import (
     ReadinessProbes,
     open_readiness_probes,
 )
+from contextops.modules.documents.lifecycle import DocumentLifecycle
+from contextops.modules.documents.lifecycle_api import DocumentHttp
+from contextops.modules.documents.lifecycle_api import (
+    router as document_lifecycle_router,
+)
 from contextops.modules.documents.local_storage import LocalDocumentStorage
 from contextops.modules.documents.storage import DocumentStorage
 from contextops.modules.documents.upload import UploadDocument
@@ -52,6 +57,7 @@ class LifespanState(TypedDict):
     employee_http: EmployeeHttp | None
     document_storage: DocumentStorage | None
     document_upload_http: DocumentUploadHttp | None
+    document_http: DocumentHttp | None
 
 
 def create_app(
@@ -81,6 +87,7 @@ def create_app(
             auth_http = None
             employee_http = None
             document_upload_http = None
+            document_http = None
             slug, secret = settings.auth_tenant_slug, settings.auth_csrf_secret
             if unit_of_work is not None and slug is not None and secret is not None:
                 valkey = None
@@ -94,6 +101,9 @@ def create_app(
                     )
                     resources.push_async_callback(valkey.aclose)
                 key = secret.get_secret_value().encode()
+                document_http = DocumentHttp(
+                    unit_of_work, key, DocumentLifecycle(unit_of_work, document_storage)
+                )
                 hasher = Argon2idPasswordHasher()
                 dummy_hash = await to_thread.run_sync(
                     hasher.hash, "contextops-dummy-verification-password"
@@ -135,6 +145,7 @@ def create_app(
                 "employee_http": employee_http,
                 "document_storage": document_storage,
                 "document_upload_http": document_upload_http,
+                "document_http": document_http,
             }
 
     app = FastAPI(title="ContextOps API", version="0.1.0", lifespan=lifespan)
@@ -142,7 +153,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=settings.auth_allowed_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=[
             "Content-Type",
             "X-CSRF-Token",
@@ -155,6 +166,7 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(employee_router)
     app.include_router(document_router)
+    app.include_router(document_lifecycle_router)
 
     @app.exception_handler(AuthError)
     async def auth_error(_: Request, error: AuthError) -> Response:

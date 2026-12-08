@@ -30,6 +30,101 @@ docker compose --profile dev build backend-dev
 docker compose --profile dev run --rm --no-deps backend-dev pytest tests/unit/test_document_storage.py
 ```
 
+### Review document reads
+
+Start the disposable `-ReviewAuth` environment and upload a COMPANY PDF and
+a PRIVATE PDF using the walkthrough below. In Swagger at
+`http://127.0.0.1:18003/docs`, call GET `/api/v1/documents` with `limit=1`.
+Pass `next_cursor` to the next request with the same filters. Try `q` with a
+substring of the name and `status=PENDING` for a new upload. Check the detail
+and version history using the uploaded document IDs. Both new uploads should
+show a PENDING initial version and no active version.
+
+Sign in separately as an employee after changing their temporary password.
+Expect the COMPANY document and its version metadata to be visible. Requests
+for the administrator's PRIVATE document and version history return 404.
+Using another account's cursor or changing a cursor's filters returns 400.
+
+### Review document lifecycle mutations
+
+Use the disposable `-ReviewAuth` project and administrator cookie jar from the
+upload walkthrough. Upload two synthetic PDFs, with COMPANY visibility for the
+READY fixture. Use the returned IDs to prepare one READY fixture and one FAILED
+fixture. Run this setup only in the named
+disposable review project.
+
+```powershell
+$project = Read-Host 'Disposable contextops-transactions project name'
+if ($project -notmatch '^contextops-transactions-[a-f0-9]{12}$') { throw 'Use the disposable review project' }
+$ready = [guid](Read-Host 'READY fixture document ID')
+$failed = [guid](Read-Host 'FAILED fixture document ID')
+if ($ready -eq $failed) { throw 'Use two uploaded documents' }
+@'
+BEGIN;
+UPDATE knowledge.document_versions SET status = 'READY', page_count = 1
+WHERE document_id = :'ready' AND version_number = 1 AND status = 'PENDING';
+UPDATE knowledge.documents AS d SET active_version_id = v.id
+FROM knowledge.document_versions AS v WHERE d.id = :'ready' AND v.document_id = d.id
+  AND v.version_number = 1 AND v.status = 'READY';
+UPDATE knowledge.document_versions SET status = 'FAILED', error_code = 'PARSING_FAILED'
+WHERE document_id = :'failed' AND version_number = 1 AND status = 'PENDING';
+UPDATE infra.jobs AS j SET status = CASE WHEN v.document_id = :'ready' THEN 'SUCCEEDED' ELSE 'FAILED' END
+FROM knowledge.document_versions AS v WHERE j.resource_id = v.id AND v.version_number = 1
+  AND v.document_id IN (:'ready', :'failed') AND j.job_type = 'DOCUMENT_INGESTION';
+COMMIT;
+'@ | docker exec -i "$project-postgres-1" psql -X -U contextops_admin -d contextops `
+    -v ON_ERROR_STOP=1 -v "ready=$ready" -v "failed=$failed"
+
+$download = New-TemporaryFile
+curl.exe -fsS -D - -b $jar.FullName -o $download.FullName "$base/api/v1/documents/$ready/download"
+Get-FileHash -LiteralPath $download.FullName -Algorithm SHA256
+Remove-Item -LiteralPath $download.FullName
+
+function Invoke-DocumentAction([string]$method, [guid]$id, [string]$operation, [string]$key) {
+    $csrf = Get-ReviewCsrf
+    curl.exe -si -X $method -b $jar.FullName -H "Origin: $base" -H "X-CSRF-Token: $csrf" `
+        -H "Idempotency-Key: $key" "$base/api/v1/documents/$id$operation"
+}
+$retryKey = [guid]::NewGuid().ToString('N')
+Invoke-DocumentAction POST $failed '/retry' $retryKey
+Invoke-DocumentAction POST $failed '/retry' $retryKey
+Invoke-DocumentAction POST $ready '/reindex' ([guid]::NewGuid().ToString('N'))
+Invoke-DocumentAction POST $ready '/reindex' ([guid]::NewGuid().ToString('N'))
+```
+
+Expect the download hash to match the original PDF and the headers to include
+`attachment` and `private, no-store`. The two retry receipts should match.
+The first reindex returns 202, and the second returns
+`INGESTION_ALREADY_ACTIVE`. Detail should still show version one as active.
+Repeat a company mutation using the employee cookie jar and expect 403.
+
+```powershell
+Invoke-DocumentAction DELETE $ready '' ([guid]::NewGuid().ToString('N'))
+curl.exe -si -b $jar.FullName "$base/api/v1/documents/$ready"
+curl.exe -si -b $jar.FullName "$base/api/v1/documents/$ready/download"
+@'
+SELECT id, active_version_id, deleted_at IS NOT NULL AS deleted
+FROM knowledge.documents WHERE id IN (:'ready', :'failed');
+SELECT document_id, version_number, status, ingestion_generation
+FROM knowledge.document_versions WHERE document_id IN (:'ready', :'failed')
+ORDER BY document_id, version_number;
+SELECT j.job_type, j.status, o.status AS outbox_status
+FROM infra.jobs j JOIN infra.outbox_events o ON o.job_id = j.id
+WHERE j.resource_id = :'ready' OR j.resource_id IN (
+    SELECT id FROM knowledge.document_versions WHERE document_id IN (:'ready', :'failed')
+)
+ORDER BY j.created_at;
+SELECT resource_id, event_type, outcome FROM audit.events
+WHERE resource_id IN (:'ready', :'failed') ORDER BY created_at;
+'@ | docker exec -i "$project-postgres-1" psql -X -U contextops_admin -d contextops `
+    -v ON_ERROR_STOP=1 -v "ready=$ready" -v "failed=$failed"
+```
+
+Expect delete to return 204 and both subsequent reads to return 404. Expect the
+retry to keep version one at generation two, the deleted document's staged
+reindex to be cancelled, and one pending cleanup job and matching outbox event.
+Exit the disposable operator shell with `exit 0` to remove its volumes.
+
 ### Review document upload
 
 Run the disposable regression harness from the repository root.
@@ -507,7 +602,7 @@ git check-ignore .env
 git ls-files .env
 ```
 
-Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables through V016 and 26 at V017. Expect 77 policies at V014, 84 at V015, 85 at V016, or 87 at V017, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
+Use the catalog, table counts, checkpoint bookkeeping, and backend-login queries in the surrounding sections. Expect 25 forced-RLS tables through V016, 26 at V017, and 27 at V018. Expect 77 policies at V014, 84 at V015, 85 at V016, 87 at V017, or 92 at V018, checkpoint versions 0–9, and only `contextops_app` for the backend pool. As `contextops_app` without context, `SELECT count(*) FROM knowledge.documents;` and `SELECT count(*) FROM agent.conversations;` each return zero. Checkpoint access remains denied. Test outages only in the disposable project for this stage check.
 
 ### Verify the restricted database runtime
 

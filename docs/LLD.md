@@ -78,6 +78,8 @@ Ports: document/chunk repositories, storage, parser, shared embedding provider. 
 
 The document version repository lists history through the V016 metadata function using the authenticated transaction identity. The latest metadata entry supplies ingestion status. The active version remains a separate, scoped READY read for the document summary and its file size.
 
+The lifecycle API resolves the download locator in a short authorized transaction, then opens the PDF stream after that transaction closes. Retry keeps the failed version and its configuration. Reindex copies the active PDF outside the transaction, checks the active pointer again under the document row lock, and stages a new version with the current default ingestion configuration. A definite rollback removes the new copy. An uncertain commit preserves it for later reconciliation. The active pointer stays in place until Stage 05 activation. The future worker must lock the document before checking the job claim and generation for publication, and reject deleted documents. Cleanup will remove eligible sources and chunks asynchronously while preserving referenced history.
+
 ## 4. Retrieval, generation and conversational RAG
 
 Custom RAG, not LangChain/LlamaIndex RAG chains. `RetrieveKnowledge` returns evidence without generation; `AnswerQuestion` generates grounded response. Agent calls internal application tool `search_knowledge`, not MCP or nested LLM. Shared embedding and LLM contracts; retrieval owns query rewriting, hybrid search, RRF, context assembly, citation validation.

@@ -71,6 +71,10 @@ class DocumentRow(DocumentBase):
 class VersionRow(DocumentBase):
     __tablename__ = "document_versions"
     __table_args__ = (
+        CheckConstraint(
+            "ingestion_generation > 0",
+            name="document_versions_ingestion_generation_check",
+        ),
         PrimaryKeyConstraint("id", name="pk_document_versions"),
         ForeignKeyConstraint(
             ["tenant_id", "document_id"],
@@ -121,6 +125,7 @@ class VersionRow(DocumentBase):
     tenant_id: Mapped[UUID] = mapped_column(Uuid)
     document_id: Mapped[UUID] = mapped_column(Uuid)
     version_number: Mapped[int]
+    ingestion_generation: Mapped[int] = mapped_column(server_default=text("1"))
     original_filename: Mapped[str] = mapped_column(String(255))
     storage_key: Mapped[str] = mapped_column(Text)
     content_type: Mapped[str] = mapped_column(String(100))

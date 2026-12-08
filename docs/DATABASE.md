@@ -70,6 +70,8 @@ V016 adds `knowledge.list_document_version_metadata(uuid, integer, integer)` for
 
 V017 adds `knowledge.document_upload_requests` with an owner-scoped unique key and a composite reference to the initial version. It stores the SHA-256 key digest, versioned request fingerprint, and immutable receipt fields. An upload transaction serializes the tenant/user/key with a transaction-local advisory lock and commits the receipt with the document, version, job, outbox, and audit rows. The ingestion job targets the version ID, allows three attempts, and emits a `job.requested` outbox row with the existing ID-only payload. Application access to the receipt table is limited to SELECT and INSERT under forced RLS. Keep receipts through job retention so retries cannot reopen a completed upload.
 
+V018 adds owner-scoped retry and reindex receipts and a durable per-version ingestion generation. The app serializes receipt lookup by tenant, user, operation and key, then locks the document for lifecycle changes. Retry increments the generation and uses it in the job deduplication key. Reindex starts at generation one with a newly allocated source key. The lifecycle definer resolves one authorized download source and performs guarded retry and delete transitions. Its job and outbox privileges cover only managed document ingestion and reindex work. Deletion cancels incomplete jobs, clears their claim tokens and leases, and marks unpublished outbox events failed before hiding the document. The API commits a separate cleanup job and an audit event with the delete.
+
 ## 4. Agent (5 tables)
 
 ### agent.conversations
@@ -261,6 +263,7 @@ Configurable development defaults, not regulatory guarantees. Cleanup dependency
 | V015 | employee_lifecycle |
 | V016 | document_version_metadata |
 | V017 | document_upload_requests |
+| V018 | document_lifecycle |
 
 Add circular and cross-module FKs after referenced tables exist. Deferred current-version constraints where needed. Privileged extension provisioning if required by installation. Separate development seeds. Flyway one-shot Compose service after PostgreSQL health; API/workers/dispatcher/MCP start only on success. Applied migrations immutable; forward fixes, checksum validation, clean disabled for persistent environments. Integration tests use identical migrations. Pin checkpoint library version and verify its internal migration history compatibility. Verify Flyway Community distribution/version compatibility before implementation.
 

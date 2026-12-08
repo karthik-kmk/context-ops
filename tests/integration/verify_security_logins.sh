@@ -24,13 +24,13 @@ BEGIN
         RAISE EXCEPTION 'Unexpected schema ownership';
     END IF;
     IF (SELECT count(*) FROM pg_policies
-        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 87 THEN
+        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 92 THEN
         RAISE EXCEPTION 'Unexpected application policy count';
     END IF;
     IF (SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')
           AND c.relkind = 'r' AND c.relname <> 'checkpoint_migrations'
-          AND c.relrowsecurity AND c.relforcerowsecurity) <> 26 THEN
+          AND c.relrowsecurity AND c.relforcerowsecurity) <> 27 THEN
         RAISE EXCEPTION 'Unexpected ENABLE/FORCE RLS table coverage';
     END IF;
     IF EXISTS (
@@ -69,10 +69,20 @@ BEGIN
          'knowledge.list_document_version_metadata(uuid, integer, integer)', 'EXECUTE')
       OR has_function_privilege('contextops_maintenance',
          'knowledge.list_document_version_metadata(uuid, integer, integer)', 'EXECUTE')
-      OR has_column_privilege('contextops_lifecycle_definer', 'knowledge.document_versions', 'storage_key', 'SELECT')
       OR has_column_privilege('contextops_lifecycle_definer', 'knowledge.document_versions', 'ingestion_config', 'SELECT')
       OR has_column_privilege('contextops_lifecycle_definer', 'knowledge.document_versions', 'checksum', 'SELECT')
     THEN RAISE EXCEPTION 'Unexpected version metadata function privileges'; END IF;
+    IF NOT has_function_privilege('contextops_app',
+         'knowledge.document_download_source(uuid, uuid)', 'EXECUTE')
+       OR has_function_privilege('contextops_worker',
+         'knowledge.document_download_source(uuid, uuid)', 'EXECUTE')
+       OR has_function_privilege('contextops_app',
+         'knowledge.retry_document_version(uuid, uuid)', 'EXECUTE') IS FALSE
+       OR has_function_privilege('contextops_worker',
+         'knowledge.retry_document_version(uuid, uuid)', 'EXECUTE')
+       OR has_column_privilege('contextops_app', 'knowledge.document_versions', 'status', 'UPDATE')
+       OR has_column_privilege('contextops_app', 'infra.jobs', 'status', 'UPDATE')
+    THEN RAISE EXCEPTION 'Unexpected document lifecycle privileges'; END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'knowledge'
         AND tablename = 'document_chunks' AND policyname = 'chunks_retrieval_read' AND cmd = 'SELECT')
         OR NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'knowledge'

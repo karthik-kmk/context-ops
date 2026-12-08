@@ -147,7 +147,7 @@ try {
             $probeEnvironment = @('-e', 'PGPASSWORD', '-e', 'PGHOST=postgres',
                                   '-e', 'PGDATABASE=contextops', '-e', 'PGUSER=contextops_admin')
             Invoke-TransactionCompose --profile dev run --rm --no-deps @probeEnvironment backend-dev python /verification/verify_agent_commit_conflict.py
-            Invoke-TransactionCompose --profile dev run --rm --no-deps @probeEnvironment -e LANGGRAPH_STRICT_MSGPACK=true --entrypoint sh backend-dev -c 'uv pip install --target /tmp/checkpointer langgraph-checkpoint-postgres==3.2.1 && PYTHONPATH=/tmp/checkpointer python /verification/verify_checkpoint_package.py'
+            Invoke-TransactionCompose --profile dev run --rm --no-deps @probeEnvironment -e LANGGRAPH_STRICT_MSGPACK=true --entrypoint sh backend-dev -c 'uv pip install --target /tmp/checkpointer langgraph-checkpoint-postgres==3.2.1 "psycopg[binary]==3.3.9" && PYTHONPATH=/tmp/checkpointer python /verification/verify_checkpoint_package.py'
         } finally {
             [Environment]::SetEnvironmentVariable('PGPASSWORD', $originalPgPassword, 'Process')
         }

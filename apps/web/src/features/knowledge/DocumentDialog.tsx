@@ -4,7 +4,7 @@ import type { ReactNode, SubmitEvent } from "react";
 import { requestResult } from "../../shared/apiResult";
 import type { ApiResult } from "../../shared/apiResult";
 import { documentError } from "./documentService";
-import type { DocumentService, UploadInput, Visibility } from "./documentService";
+import type { DocumentService, UploadInput, UploadReceipt } from "./documentService";
 import type { SessionProblem } from "./useDocumentRead";
 
 export function DocumentDialog({ title, pending, close, children }: {
@@ -67,7 +67,7 @@ function validateUpload(input: UploadInput) {
 }
 
 export function UploadDialog({ service, admin, close, onUploaded, onSessionProblem }: {
-  service: DocumentService; admin: boolean; close: () => void; onUploaded: (visibility: Visibility) => void;
+  service: DocumentService; admin: boolean; close: () => void; onUploaded: (receipt: UploadReceipt) => void;
   onSessionProblem: SessionProblem;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -98,7 +98,7 @@ export function UploadDialog({ service, admin, close, onUploaded, onSessionProbl
       ? saved.key : crypto.randomUUID();
     previous.current = { input, key };
     const result = await run((signal) => service.upload(input, key, signal));
-    if (result?.ok) onUploaded(result.data.visibility);
+    if (result?.ok) onUploaded(result.data);
     else if (result) setError(documentError(result.problem, "Upload could not be confirmed. Retry with the same file and details."));
   }
 

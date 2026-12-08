@@ -1,4 +1,4 @@
-import { Link, Navigate, Outlet, Route, Routes, useParams } from "react-router";
+import { Link, Navigate, Outlet, Route, Routes, useOutletContext, useParams } from "react-router";
 
 import { AppShell } from "../components/AppShell";
 import { AuthLayout } from "../features/auth/AuthLayout";
@@ -11,7 +11,8 @@ import { Employees } from "../features/employees/Employees";
 import { unavailableEmployeeService } from "../features/employees/employeeService";
 import type { EmployeeService } from "../features/employees/employeeService";
 import { DocumentDetail } from "../features/knowledge/DocumentDetail";
-import { Knowledge } from "../features/knowledge/Knowledge";
+import { Knowledge, useKnowledgeView } from "../features/knowledge/Knowledge";
+import type { KnowledgeProps, KnowledgeView } from "../features/knowledge/Knowledge";
 import { unavailableDocumentService } from "../features/knowledge/documentService";
 import type { DocumentService } from "../features/knowledge/documentService";
 import { Overview } from "../features/overview/Overview";
@@ -76,14 +77,23 @@ function EmployeeRoute({ service }: { service: EmployeeService }) {
   return <Employees service={service} actorId={state.identity.user.id} onSessionProblem={handleSessionProblem} />;
 }
 
-function KnowledgeRoute({ service, detail = false }: { service: DocumentService; detail?: boolean }) {
+function KnowledgeRoute({ service }: { service: DocumentService }) {
   const { state, handleSessionProblem } = useAuthSession();
-  const { documentId } = useParams();
+  const view = useKnowledgeView();
   if (state.status !== "authenticated") return null;
-  const props = { service, user: state.identity.user, onSessionProblem: handleSessionProblem };
-  return detail && documentId
-    ? <DocumentDetail key={documentId} id={documentId} {...props} />
-    : <Knowledge {...props} />;
+  const context = { service, user: state.identity.user, onSessionProblem: handleSessionProblem, view };
+  return <Outlet context={context} />;
+}
+
+function KnowledgeIndex() {
+  const props = useOutletContext<KnowledgeProps & { view: KnowledgeView }>();
+  return <Knowledge {...props} />;
+}
+
+function KnowledgeDetails() {
+  const props = useOutletContext<KnowledgeProps>();
+  const { documentId } = useParams();
+  return documentId ? <DocumentDetail key={documentId} id={documentId} {...props} /> : null;
 }
 
 type AppProps = { authService?: AuthService; employeeService?: EmployeeService; documentService?: DocumentService };
@@ -104,8 +114,10 @@ export function App({
           <Route element={<ProtectedShell />}>
             <Route index element={<Navigate replace to="/overview" />} />
             <Route path="overview" element={<Overview />} />
-            <Route path="knowledge" element={<KnowledgeRoute service={documentService} />} />
-            <Route path="knowledge/:documentId" element={<KnowledgeRoute service={documentService} detail />} />
+            <Route path="knowledge" element={<KnowledgeRoute service={documentService} />}>
+              <Route index element={<KnowledgeIndex />} />
+              <Route path=":documentId" element={<KnowledgeDetails />} />
+            </Route>
             <Route path="admin/employees" element={<EmployeeRoute service={employeeService} />} />
             <Route
               path="*"

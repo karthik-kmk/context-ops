@@ -45,7 +45,7 @@ export type DocumentService = {
 };
 
 async function unavailable() {
-  return apiFailure(503, "DOCUMENTS_UNAVAILABLE", "Knowledge Library is not connected yet.");
+  return apiFailure(503, "DOCUMENTS_UNAVAILABLE", "Knowledge Library is temporarily unavailable.");
 }
 
 export const unavailableDocumentService: DocumentService = {
@@ -73,7 +73,7 @@ export const statusLabel: Record<VersionStatus | DocumentStatus, string> = {
 
 export function documentError(problem: ProblemDetails, fallback: string) {
   switch (problem.code) {
-    case "DOCUMENTS_UNAVAILABLE": return "Knowledge Library is not connected yet.";
+    case "DOCUMENTS_UNAVAILABLE": return "Knowledge Library is temporarily unavailable.";
     case "DOCUMENT_NOT_FOUND": return "This document is unavailable.";
     case "DOCUMENT_FILE_UNAVAILABLE": return "The original PDF is unavailable.";
     case "INGESTION_ALREADY_ACTIVE": return "Ingestion is already in progress.";
@@ -84,6 +84,10 @@ export function documentError(problem: ProblemDetails, fallback: string) {
     case "INVALID_PDF_SIGNATURE": return "The file is not a valid PDF.";
     case "UNSUPPORTED_FILE_TYPE": return "Choose a PDF file.";
     case "INVALID_CURSOR": return "This page is no longer available. Return to the first page.";
+    case "INVALID_CSRF": return "Security validation expired. Try the action again.";
+    case "ORIGIN_DENIED": return "This address is not allowed to submit document changes.";
+    case "ADMIN_REQUIRED": return "Only an administrator can manage company documents.";
+    case "RATE_LIMITED": return "Too many requests. Wait a minute and try again.";
     default: return fallback;
   }
 }

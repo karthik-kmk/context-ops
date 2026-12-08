@@ -2,12 +2,14 @@ import { apiFailure } from "./apiResult";
 import type { ApiResult } from "./apiResult";
 
 type Decoder<T> = (response: Response) => Promise<T>;
-type Mutation = "POST" | "PATCH";
+type Mutation = "POST" | "PATCH" | "DELETE";
 type RequestOptions = {
   method?: Mutation;
-  body?: object;
+  body?: object | FormData;
   signal?: AbortSignal;
   csrf?: string;
+  accept?: string;
+  idempotencyKey?: string;
 };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -64,18 +66,20 @@ export function createIdentityHttp(fetcher: typeof fetch = (...args) => globalTh
   async function request<T>(
     path: string,
     decode: Decoder<T>,
-    { method, body, signal, csrf }: RequestOptions = {},
+    { method, body, signal, csrf, accept = "application/json", idempotencyKey }: RequestOptions = {},
   ): Promise<ApiResult<T>> {
-    const headers = new Headers({ Accept: "application/json, application/problem+json" });
-    if (body !== undefined) headers.set("Content-Type", "application/json");
+    const headers = new Headers({ Accept: `${accept}, application/problem+json` });
+    const multipart = body instanceof FormData;
+    if (body !== undefined && !multipart) headers.set("Content-Type", "application/json");
     if (csrf !== undefined) headers.set("X-CSRF-Token", csrf);
+    if (idempotencyKey !== undefined) headers.set("Idempotency-Key", idempotencyKey);
 
     let response: Response;
     try {
       response = await fetcher(`/api/v1${path}`, {
         method: method ?? "GET",
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: multipart ? body : body === undefined ? undefined : JSON.stringify(body),
         signal,
         credentials: "same-origin",
         cache: "no-store",
@@ -94,14 +98,18 @@ export function createIdentityHttp(fetcher: typeof fetch = (...args) => globalTh
   }
 
   return {
-    get<T>(path: string, decode: Decoder<T>, signal: AbortSignal) {
-      return request(path, decode, { signal });
+    get<T>(path: string, decode: Decoder<T>, signal: AbortSignal, accept?: string) {
+      return request(path, decode, { signal, accept });
     },
-    async mutate<T>(method: Mutation, path: string, decode: Decoder<T>, body?: object): Promise<ApiResult<T>> {
+    async mutate<T>(
+      method: Mutation, path: string, decode: Decoder<T>, body?: object | FormData,
+      { signal, idempotencyKey }: Pick<RequestOptions, "signal" | "idempotencyKey"> = {},
+    ): Promise<ApiResult<T>> {
       // Read the server's current cookie-bound token just before each mutation.
-      const csrf = await request("/auth/csrf", csrfResponse);
+      const csrf = await request("/auth/csrf", csrfResponse, { signal });
+      if (signal?.aborted) return apiFailure(503, "SERVICE_UNAVAILABLE", "Request cancelled");
       if (!csrf.ok) return csrf;
-      return request(path, decode, { method, body, csrf: csrf.data.csrf_token });
+      return request(path, decode, { method, body, signal, idempotencyKey, csrf: csrf.data.csrf_token });
     },
   };
 }

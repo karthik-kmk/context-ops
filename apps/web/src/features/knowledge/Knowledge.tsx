@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import type { UserResponse } from "../auth/authService";
 import { UploadDialog } from "./DocumentDialog";
 import { canReadDocument, documentError, ingesting, statusLabel } from "./documentService";
-import type { DocumentRecord, DocumentService, DocumentStatus, Page, Visibility } from "./documentService";
+import type { DocumentRecord, DocumentService, DocumentStatus, Page, UploadReceipt, Visibility } from "./documentService";
 import { useDocumentRead } from "./useDocumentRead";
 import type { SessionProblem } from "./useDocumentRead";
 import "./knowledge.css";
@@ -14,7 +14,15 @@ export type KnowledgeProps = { service: DocumentService; user: UserResponse; onS
 type StatusFilter = Exclude<DocumentStatus, "DELETED">;
 const filters: StatusFilter[] = ["READY", "PENDING", "PROCESSING", "FAILED"];
 const pageSize = 10;
-const pollList = (page: Page<DocumentRecord>) => page.items.some((item) => ingesting(item.latest_version?.status));
+
+export function useKnowledgeView() {
+  const [visibility, setVisibility] = useState<Visibility>("COMPANY");
+  const [query, setQuery] = useState<{ q: string; status?: StatusFilter }>({ q: "" });
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+  return { visibility, setVisibility, query, setQuery, cursors, setCursors };
+}
+
+export type KnowledgeView = ReturnType<typeof useKnowledgeView>;
 
 export function DocumentPager({ label, page, previous, next, loadPrevious, loadNext }: {
   label: string; page: number; previous: boolean; next: boolean;
@@ -27,17 +35,18 @@ export function DocumentPager({ label, page, previous, next, loadPrevious, loadN
   </nav>;
 }
 
-export function Knowledge({ service, user, onSessionProblem }: KnowledgeProps) {
-  const [visibility, setVisibility] = useState<Visibility>("COMPANY");
-  const [query, setQuery] = useState<{ q: string; status?: StatusFilter }>({ q: "" });
-  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+export function Knowledge({ service, user, onSessionProblem, view }: KnowledgeProps & { view: KnowledgeView }) {
+  const { visibility, setVisibility, query, setQuery, cursors, setCursors } = view;
   const [revision, setRevision] = useState(0);
   const [uploading, setUploading] = useState(false);
-  const [uploaded, setUploaded] = useState(false);
+  const [uploaded, setUploaded] = useState<UploadReceipt | null>(null);
   const cursor = cursors.at(-1);
   const request = useCallback((signal: AbortSignal) =>
     service.list({ ...query, cursor, visibility, limit: pageSize }, signal),
   [service, query, cursor, visibility]);
+  const pollList = useCallback((page: Page<DocumentRecord>) => page.items.some((item) =>
+    item.visibility === visibility && canReadDocument(user, item) && ingesting(item.latest_version?.status)),
+  [user, visibility]);
   const result = useDocumentRead(request, revision, onSessionProblem, pollList);
   const items = result?.ok
     ? result.data.items.filter((item) => item.visibility === visibility && canReadDocument(user, item)) : [];
@@ -47,7 +56,7 @@ export function Knowledge({ service, user, onSessionProblem }: KnowledgeProps) {
     if (scope === visibility) return;
     setVisibility(scope);
     setCursors([undefined]);
-    setUploaded(false);
+    setUploaded(null);
   }
 
   function applyFilters(event: SubmitEvent<HTMLFormElement>) {
@@ -55,7 +64,7 @@ export function Knowledge({ service, user, onSessionProblem }: KnowledgeProps) {
     const form = new FormData(event.currentTarget);
     setQuery({ q: String(form.get("q") ?? "").trim(), status: filters.find((value) => value === form.get("status")) });
     setCursors([undefined]);
-    setUploaded(false);
+    setUploaded(null);
   }
 
   return <section className="knowledge" aria-labelledby="knowledge-heading">
@@ -69,13 +78,16 @@ export function Knowledge({ service, user, onSessionProblem }: KnowledgeProps) {
         <button type="button" aria-pressed={visibility === "PRIVATE"} onClick={() => selectScope("PRIVATE")}>Private</button>
       </div>
       <form className="knowledge-filters" aria-label="Document filters" onSubmit={applyFilters}>
-        <label>Search by name<input name="q" type="search" maxLength={255} placeholder="Search documents" /></label>
-        <label>Status<select name="status"><option value="">All statuses</option>
+        <label>Search by name<input name="q" type="search" defaultValue={query.q} maxLength={255} placeholder="Search documents" /></label>
+        <label>Status<select name="status" defaultValue={query.status ?? ""}><option value="">All statuses</option>
           {filters.map((value) => <option key={value} value={value}>{statusLabel[value]}</option>)}
         </select></label>
         <button type="submit" className="knowledge-button">Apply filters</button>
       </form>
-      {uploaded && <p className="knowledge-state" role="status">Upload accepted. The document is pending ingestion.</p>}
+      {uploaded && <p className="knowledge-state" role="status">
+        Upload accepted. The document is pending ingestion.{" "}
+        <Link className="knowledge-back" to={`/knowledge/${encodeURIComponent(uploaded.id)}`}>View uploaded document</Link>
+      </p>}
       <div aria-busy={!result}>
         {!result && <p className="knowledge-state" role="status">Loading documents…</p>}
         {result && !result.ok && <div className="knowledge-state">
@@ -103,12 +115,11 @@ export function Knowledge({ service, user, onSessionProblem }: KnowledgeProps) {
         loadNext={() => { if (next) setCursors((items) => [...items, next]); }} />
     </div>
     {uploading && <UploadDialog service={service} admin={user.role === "ADMIN"} onSessionProblem={onSessionProblem}
-      close={() => setUploading(false)} onUploaded={(scope) => {
+      close={() => setUploading(false)} onUploaded={(receipt) => {
         setUploading(false);
-        setVisibility(scope);
         setCursors([undefined]);
         setRevision((value) => value + 1);
-        setUploaded(true);
+        setUploaded(receipt);
       }} />}
   </section>;
 }

@@ -992,7 +992,23 @@ npm run dev -- --config tests/browser/vite.config.ts
 - Open `http://127.0.0.1:5174/knowledge?as=admin` or `?as=employee`. Check Company and Private, search by name, filter by status, and use Next and Previous. Switching accounts should clear the previous view. Only the owner sees private documents.
 - Open **Operations handbook** to see a READY active version and a newer version still processing. Open **Records retention** for paginated history, PDF download, and an eligible reindex. Use **Supplier onboarding** to retry a failed version, and use a disposable fixture document to check delete confirmation.
 - Upload a small synthetic PDF. The administrator may select Company or Private. The employee may select Private. Open `http://127.0.0.1:5174/knowledge?as=admin&scenario=error` to exercise **Retry documents**.
-- Check Tab and Escape in dialogs, narrow viewport layout, and light, dark, and system themes. Stop the fixture with Ctrl+C. Fixture data lives in memory and resets on reload. The normal app has no document transport until TASK-04.06.
+- Check Tab and Escape in dialogs, narrow viewport layout, and light, dark, and system themes. Stop the fixture with Ctrl+C. Fixture data lives in memory and resets on reload.
+
+### Review the Knowledge Library against the local API
+
+For final project review, use the normal authenticated frontend at
+`http://127.0.0.1:5173/knowledge` with the backend running and Flyway applied
+through V018. Follow the local identity setup below. As an admin, review both
+visibility views, upload a synthetic PDF, inspect detail and history, download
+the original, and confirm deletion. An upload stays PENDING until ingestion
+is implemented. Check that a second account sees company documents and its own
+private documents. Company management controls are available to admins, and
+another user's private document link returns unavailable.
+
+Run retry and reindex checks with the [disposable lifecycle fixtures](#review-document-lifecycle-mutations).
+Use the operator's disposable environment to exercise replay and verify that
+it creates no duplicate durable job. Switch accounts and verify that filters
+and private results are cleared. Stop the review servers after verification.
 
 ### Connect the normal frontend to the local identity API
 

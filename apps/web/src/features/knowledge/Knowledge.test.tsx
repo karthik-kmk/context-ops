@@ -8,6 +8,8 @@ import type { FixtureAccount } from "../../../tests/fixtures/identity";
 import { App } from "../../app/App";
 import { apiFailure } from "../../shared/apiResult";
 import type { ApiResult } from "../../shared/apiResult";
+import { createIdentityHttp } from "../../shared/identityHttp";
+import { createDocumentHttpService } from "./documentHttp";
 import type { DocumentRecord, DocumentService, Page } from "./documentService";
 
 function fixture(account: FixtureAccount = "admin") {
@@ -123,6 +125,9 @@ describe("Knowledge Library", () => {
     expect(screen.getByRole("alert").textContent).toContain("could not be confirmed");
     click("Upload document");
     await screen.findByText(/upload accepted/i);
+    expect(screen.getByRole("button", { name: "Company" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("link", { name: "View uploaded document" })).toBeTruthy();
+    click("Private");
     await screen.findByRole("link", { name: "Review PDF" });
     expect(upload.mock.calls[0][1]).toBe(upload.mock.calls[1][1]);
   });
@@ -235,7 +240,71 @@ describe("Knowledge Library", () => {
   it("reports unavailable production document handlers without fixture data", async () => {
     const services = fixture();
     render(<MemoryRouter initialEntries={["/knowledge"]}><App authService={services.authService} /></MemoryRouter>);
-    await screen.findByText("Knowledge Library is not connected yet.");
+    await screen.findByText("Knowledge Library is temporarily unavailable.");
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("refreshes the scoped HTTP list after deletion and preserves its filters", async () => {
+    const services = fixture();
+    const listQueries: URLSearchParams[] = [];
+    let deleted = false;
+    const documentId = "fixture-admin-private";
+    const fetcher = vi.fn<typeof fetch>(async (input, options) => {
+      const url = new URL(String(input), "http://127.0.0.1:5173");
+      const signal = options?.signal ?? new AbortController().signal;
+      switch (url.pathname) {
+        case "/api/v1/auth/csrf": return Response.json({ csrf_token: "delete-csrf" });
+        case "/api/v1/documents": {
+          listQueries.push(url.searchParams);
+          const result = await services.documentService.list({
+            visibility: url.searchParams.get("visibility") === "PRIVATE" ? "PRIVATE" : "COMPANY",
+            q: url.searchParams.get("q") ?? "",
+            limit: 10,
+          }, signal);
+          if (!result.ok) throw new Error("Unexpected list problem");
+          return Response.json(deleted ? { items: [], has_more: false, next_cursor: null } : result.data);
+        }
+        case `/api/v1/documents/${documentId}/versions`:
+          return Response.json({ items: [], has_more: false, next_cursor: null });
+        case `/api/v1/documents/${documentId}`: {
+          if (options?.method === "DELETE") {
+            expect(new Headers(options.headers).get("X-CSRF-Token")).toBe("delete-csrf");
+            deleted = true;
+            return new Response(null, { status: 204 });
+          }
+          const result = await services.documentService.get(documentId, signal);
+          if (!result.ok) throw new Error("Unexpected detail problem");
+          return Response.json(result.data);
+        }
+        default: throw new Error("Unexpected path");
+      }
+    });
+    open("/knowledge", services, createDocumentHttpService(createIdentityHttp(fetcher)));
+    await screen.findByRole("heading", { name: "Knowledge Library" });
+    click("Private");
+    change("Search by name", "Avery");
+    change("Status", "READY");
+    click("Apply filters");
+    fireEvent.click(await screen.findByRole("link", { name: "Avery's private notes" }));
+    await screen.findByRole("heading", { name: "Avery's private notes" });
+    click("Delete");
+    click("Confirm delete");
+    await screen.findByText("No documents match this view.");
+    expect(Object.fromEntries(listQueries.at(-1)!)).toEqual({ visibility: "PRIVATE", limit: "10", q: "Avery", status: "READY" });
+    expect((screen.getByLabelText("Search by name") as HTMLInputElement).value).toBe("Avery");
+    expect((screen.getByLabelText("Status") as HTMLSelectElement).value).toBe("READY");
+    expect(screen.queryByText("Avery's private notes")).toBeNull();
+  });
+
+  it("clears the protected library on a real HTTP session-expiry response", async () => {
+    const services = fixture();
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      code: "UNAUTHENTICATED", detail: "private server diagnostic",
+    }, { status: 401, headers: { "Content-Type": "application/problem+json" } }));
+    open("/knowledge", services, createDocumentHttpService(createIdentityHttp(fetcher)));
+    await screen.findByLabelText("Work email");
+    expect(screen.queryByRole("heading", { name: "Knowledge Library" })).toBeNull();
+    expect(screen.queryByText("private server diagnostic")).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

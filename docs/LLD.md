@@ -209,7 +209,7 @@ Feature-first `apps/web/src/{app,features,components,shared,styles}`; features a
 | /integrations, /settings | Gmail connect/reconnect/disconnect, profile/theme |
 | /admin/employees, /admin/audit | Employee lifecycle, role/reset, restricted audit |
 
-The Stage 04 library routes accept a typed document service. The isolated browser fixture provides synthetic documents and handlers. The production entry point uses unavailable document handlers until HTTP integration. List and detail keep request and cursor state local to the authenticated shell and cancel reads when the route or caller changes.
+The Stage 04 library routes accept a typed document service. Production uses the shared same-origin HTTP client and obtains a CSRF token before each mutation. The isolated browser fixture provides synthetic documents and handlers. Filters and cursor history stay in memory across list and detail navigation and clear with the authenticated shell. Reads are cancelled when the route or caller changes. Pending and processing versions are polled serially with backoff.
 
 Auth via HttpOnly cookie and `/auth/me`, CSRF headers, route guards for UX only; backend enforces authorization. 401 clear/redirect; 403 permission error; 409 refresh state; 422 validation; 429 rate feedback; 5xx recoverable error. Request cancellation and correlation IDs. Sanitized isolated email rendering, remote images blocked; safe Markdown links, no raw HTML. No secrets in Vite env.
 

@@ -11,6 +11,7 @@ export function AppShell({ user, onLogout }: { user: UserResponse; onLogout: () 
         <div className="brand">ContextOps</div>
         <nav className="shell-nav" aria-label="Main navigation">
           <NavLink className="nav-link" to="/overview" end>Overview</NavLink>
+          <NavLink className="nav-link" to="/knowledge">Knowledge</NavLink>
           {user.role === "ADMIN" && <NavLink className="nav-link" to="/admin/employees">Employees</NavLink>}
         </nav>
         <div className="shell-controls">

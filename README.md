@@ -305,7 +305,59 @@ curl.exe -i http://127.0.0.1:8000/health/ready
 
 Check `$LASTEXITCODE` immediately after each command. Expect 0 on success. A nonzero exit means the step failed. Resolve it before continuing. Provisioning works on an initialized volume and creates missing roles in one transaction. Repeating it preserves existing role passwords. Changing `.env` alone does not rotate a password. For explicit local rotation, open an admin session with `docker compose exec postgres psql -X -U contextops_admin -d contextops`, run `\password contextops_app` (substitute the role being rotated), and update the matching `.env` value after PostgreSQL accepts the new password. Run one-shot services again to pick up the new value.
 
-Flyway connects as `contextops_migrator`, with database-level `CREATE` to own the history and application schemas. Compose selects the `db-tools` profile when you explicitly run `db-provision`. On a freshly provisioned database, `docker compose up -d --build --wait backend` starts Flyway after PostgreSQL is healthy. The backend starts only after Flyway exits successfully. Run Flyway explicitly before native backend startup. The backend uses `contextops_app` for its pool and readiness-only `SELECT 1`. Worker, maintenance, dispatcher, MCP, and checkpointer runtime wiring follows their service tasks.
+Flyway connects as `contextops_migrator`, with database-level `CREATE` to own the history and application schemas. Compose selects the `db-tools` profile when you explicitly run `db-provision`. On a freshly provisioned database, `docker compose up -d --build --wait backend` starts Flyway after PostgreSQL is healthy. The backend starts only after Flyway exits successfully. Run Flyway explicitly before native backend startup. The backend uses `contextops_app` for its pool and readiness-only `SELECT 1`.
+
+### Ingestion worker
+
+After provisioning the database roles, start and stop the worker explicitly from
+the repository root. Check Flyway history before starting against an existing
+database and review any pending migrations before applying them.
+
+```powershell
+docker compose run --rm flyway info
+docker compose up -d --build ingestion-worker
+docker compose logs --tail 50 ingestion-worker
+docker compose stop ingestion-worker
+```
+
+Expect the worker to start after Flyway succeeds and Valkey is healthy. It runs
+as the backend image's non-root user with the private document volume and
+`contextops_worker` credentials from `CONTEXTOPS_WORKER_PASSWORD`. The worker
+connects to Valkey database 1 on the Compose network with no published port.
+Its banner shows one prefork child, the `ingestion` queue and disabled results.
+With the default INFO logging, a successful startup reports `ready` and a
+normal stop reports `Warm shutdown`.
+
+The worker uses a child-local async loop and a lazy PostgreSQL pool sized 2
+plus 1 overflow. The queue definitions reserve `interactive`, `actions` and
+`maintenance` for later workers. The JSON task argument contract is
+`{"schema_version": 1, "job_id": "<job UUID>"}`. Stage
+05.01 registers no business tasks or dispatcher, so existing PostgreSQL jobs
+and outbox rows stay pending until their handlers and dispatch are implemented.
+
+To check the effect on an idle local stack, compare the intake job counts
+before startup and after shutdown:
+
+```powershell
+docker compose exec -T postgres psql -X -U contextops_admin -d contextops -c "SELECT status, count(*) FROM infra.jobs WHERE queue_name = 'ingestion' GROUP BY status ORDER BY status"
+```
+
+Expect matching counts while the API and other producers are idle. To test
+configuration validation, run
+`docker compose run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD= ingestion-worker`
+and expect a settings error before the worker connects to the broker.
+
+Run the disposable broker probe and Linux backend checks from the repository
+root:
+
+```powershell
+./tests/integration/verify_database_transactions.ps1 -WorkerVerification
+```
+
+Expect Flyway validation, the backend suite, and one successful synthetic
+ingestion-routed execution. The probe checks the worker's restricted SQL login,
+credential isolation, subscription, and clean shutdown with results disabled.
+The harness removes its own Compose containers, images and volumes.
 
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 

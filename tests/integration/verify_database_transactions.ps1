@@ -3,7 +3,8 @@ param(
     [switch]$SecurityOnly,
     [switch]$ReviewBootstrap,
     [switch]$ReviewAuth,
-    [switch]$UpgradeFrom014
+    [switch]$UpgradeFrom014,
+    [switch]$WorkerVerification
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +37,17 @@ services:
     volumes:
       - ./tests/integration:/verification:ro
 '@
+
+if ($WorkerVerification) {
+    $override += @'
+
+  ingestion-worker:
+    volumes:
+      - ./tests/integration:/verification:ro
+    environment:
+      LOG_LEVEL: INFO
+'@
+}
 
 function Invoke-TransactionCompose {
     $override | docker compose -p $project -f compose.yaml -f - @args
@@ -117,7 +129,11 @@ try {
         return
     }
     if (-not $SecurityOnly) {
-        Invoke-TransactionCompose --profile dev build backend-dev backend
+        if ($WorkerVerification) {
+            Invoke-TransactionCompose --profile dev build backend-dev
+        } else {
+            Invoke-TransactionCompose --profile dev build backend-dev backend
+        }
         Invoke-TransactionCompose --profile dev run --rm -T --no-deps -e CONTEXTOPS_MAINTENANCE_PASSWORD backend-dev pytest -o cache_dir=/tmp/bootstrap-pytest-cache /verification/test_bootstrap_admin.py
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "DELETE FROM identity.users WHERE tenant_id IN (SELECT id FROM identity.tenants WHERE slug IN ('bootstrap-probe-a', 'bootstrap-probe-b')) AND email IN ('admin-a@example.invalid', 'admin-b@example.invalid'); DELETE FROM identity.tenants WHERE slug IN ('bootstrap-probe-a', 'bootstrap-probe-b');"
     }
@@ -157,6 +173,26 @@ try {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check
     }
     Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
+    if ($WorkerVerification) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check . /verification/verify_worker.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check . /verification/verify_worker.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check
+        Invoke-TransactionCompose up -d --build --wait --wait-timeout 60 ingestion-worker
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            $workerLog = (Invoke-TransactionCompose logs --no-color ingestion-worker) -join "`n"
+            if ($workerLog -match ' ready\.') { break }
+            Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($workerLog -notmatch ' ready\.') { throw "Ingestion worker did not become ready.`n$workerLog" }
+        if ($workerLog -match 'verification_probe' -or $workerLog -notmatch 'key=ingestion') {
+            throw 'Unexpected production worker task registration or queue subscription.'
+        }
+        Invoke-TransactionCompose stop ingestion-worker
+        Invoke-TransactionCompose run --rm --no-deps ingestion-worker python /verification/verify_worker.py
+        return
+    }
     if ($StageVerification) {
         $normalOverride = $override
         try {
@@ -214,7 +250,11 @@ try {
 } finally {
     try {
         # This randomly named project owns its own database volume.
-        Invoke-TransactionCompose down --volumes
+        if ($WorkerVerification) {
+            Invoke-TransactionCompose --profile dev --profile worker down --volumes --rmi local
+        } else {
+            Invoke-TransactionCompose down --volumes
+        }
     } finally {
         foreach ($key in $originalPasswords.Keys) {
             [Environment]::SetEnvironmentVariable($key, $originalPasswords[$key], 'Process')

@@ -23,7 +23,7 @@ Port = Annotated[int, Field(ge=1, le=65535)]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 
-class Settings(BaseSettings):
+class ServiceSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -32,30 +32,16 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    environment: Literal["local", "test", "production"] = Field(
-        default="local", validation_alias="CONTEXTOPS_ENV"
-    )
     log_level: LogLevel = "INFO"
     postgres_host: Host = "127.0.0.1"
     postgres_port: Port = 5433
     postgres_db: PostgresIdentifier = "contextops"
-    postgres_user: Literal["contextops_app"] = "contextops_app"
-    postgres_password: SecretStr | None = Field(
-        default=None, repr=False, validation_alias="CONTEXTOPS_APP_PASSWORD"
-    )
     postgres_pool_size: Annotated[int, Field(ge=1, le=50)] = 5
     postgres_max_overflow: Annotated[int, Field(ge=0, le=50)] = 5
     postgres_pool_timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 5
     postgres_statement_timeout_ms: Annotated[int, Field(ge=100, le=120_000)] = 15_000
-    valkey_host: Host | None = None
     valkey_port: Port = 6379
-    readiness_timeout_seconds: Annotated[float, Field(ge=0.05, le=5)] = 1.0
     document_storage_root: Path | None = None
-
-    auth_tenant_slug: Annotated[str, Field(min_length=1, max_length=100)] | None = None
-    auth_csrf_secret: SecretStr | None = Field(default=None, repr=False)
-    auth_allowed_origins: list[str] = Field(default_factory=list)
-    auth_allow_insecure_cookie: bool = False
 
     @field_validator("document_storage_root")
     @classmethod
@@ -65,6 +51,23 @@ class Settings(BaseSettings):
         ):
             raise ValueError("Document storage root must be an absolute directory")
         return root
+
+
+class Settings(ServiceSettings):
+    environment: Literal["local", "test", "production"] = Field(
+        default="local", validation_alias="CONTEXTOPS_ENV"
+    )
+    postgres_user: Literal["contextops_app"] = "contextops_app"
+    postgres_password: SecretStr | None = Field(
+        default=None, repr=False, validation_alias="CONTEXTOPS_APP_PASSWORD"
+    )
+    valkey_host: Host | None = None
+    readiness_timeout_seconds: Annotated[float, Field(ge=0.05, le=5)] = 1.0
+
+    auth_tenant_slug: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    auth_csrf_secret: SecretStr | None = Field(default=None, repr=False)
+    auth_allowed_origins: list[str] = Field(default_factory=list)
+    auth_allow_insecure_cookie: bool = False
 
     @model_validator(mode="after")
     def validate_auth(self) -> "Settings":
@@ -97,3 +100,14 @@ class Settings(BaseSettings):
                     "Authentication origins must be explicit HTTP(S) origins"
                 )
         return self
+
+
+class WorkerSettings(ServiceSettings):
+    postgres_user: Literal["contextops_worker"] = "contextops_worker"
+    postgres_password: SecretStr = Field(
+        repr=False, min_length=1, validation_alias="CONTEXTOPS_WORKER_PASSWORD"
+    )
+    postgres_pool_size: Annotated[int, Field(ge=1, le=50)] = 2
+    postgres_max_overflow: Annotated[int, Field(ge=0, le=50)] = 1
+    valkey_host: Host
+    document_storage_root: Path

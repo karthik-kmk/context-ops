@@ -8,6 +8,7 @@ BEGIN
     IF identity.current_tenant_id() IS NOT NULL OR identity.current_user_id() IS NOT NULL
        OR identity.is_active_employee() OR identity.is_admin()
        OR EXISTS (SELECT 1 FROM knowledge.documents)
+       OR EXISTS (SELECT 1 FROM knowledge.document_download_source('00000000-0000-0000-0000-000000000101', NULL))
        OR EXISTS (SELECT 1 FROM integrations.credentials) THEN
         RAISE EXCEPTION 'Missing context exposed data';
     END IF;
@@ -49,7 +50,8 @@ BEGIN
     END IF;
     PERFORM set_config('app.tenant_id', '00000000-0000-0000-0000-000000000001', true);
     PERFORM set_config('app.user_id', '00000000-0000-0000-0000-000000000013', true);
-    IF identity.is_active_employee() THEN
+    IF identity.is_active_employee()
+       OR EXISTS (SELECT 1 FROM knowledge.document_download_source('00000000-0000-0000-0000-000000000101', NULL)) THEN
         RAISE EXCEPTION 'Inactive user context did not fail closed';
     END IF;
     PERFORM set_config('app.tenant_id', '00000000-0000-0000-0000-000000000003', true);
@@ -79,6 +81,21 @@ BEGIN
     SELECT array_agg(id ORDER BY id) INTO found_documents FROM knowledge.documents;
     IF found_documents IS DISTINCT FROM ARRAY['00000000-0000-0000-0000-000000000101'::uuid, '00000000-0000-0000-0000-000000000102'::uuid] THEN
         RAISE EXCEPTION 'Employee document visibility was incorrect';
+    END IF;
+    IF (SELECT version_id FROM knowledge.document_download_source(
+            '00000000-0000-0000-0000-000000000101', NULL))
+       IS DISTINCT FROM '00000000-0000-0000-0000-000000000201'::uuid
+       OR EXISTS (
+           SELECT 1 FROM (VALUES
+               ('00000000-0000-0000-0000-000000000103'::uuid), -- another owner's private document
+               ('00000000-0000-0000-0000-000000000104'::uuid), -- caller's deleted document
+               ('00000000-0000-0000-0000-000000000105'::uuid)  -- another tenant's company document
+           ) AS denied(id)
+           CROSS JOIN LATERAL knowledge.document_download_source(denied.id, NULL)
+       )
+       OR EXISTS (SELECT 1 FROM knowledge.document_download_source(
+           '00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000202')) THEN
+        RAISE EXCEPTION 'Download locator accepted an unauthorized document or mismatched version';
     END IF;
     SELECT array_agg(document_id ORDER BY document_id) INTO found_documents
     FROM knowledge.document_chunks WHERE search_vector @@ plainto_tsquery('english', 'policy');
@@ -144,6 +161,8 @@ BEGIN
     PERFORM set_config('app.tenant_id', '00000000-0000-0000-0000-000000000001', true);
     PERFORM set_config('app.user_id', '00000000-0000-0000-0000-000000000011', true);
     IF NOT identity.is_admin() OR (SELECT count(id) FROM identity.users) <> 4
+        OR EXISTS (SELECT 1 FROM knowledge.document_download_source(
+            '00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000202'))
         OR (SELECT count(*) FROM audit.sanitized_events) <> 1
         OR (SELECT count(*) FROM knowledge.documents) <> 2
         OR EXISTS (SELECT 1 FROM knowledge.document_chunks WHERE document_id = '00000000-0000-0000-0000-000000000102')

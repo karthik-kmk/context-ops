@@ -1,14 +1,20 @@
+import asyncio
+from collections.abc import AsyncIterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from uuid import UUID, uuid4
 
 import psycopg
+import pytest
 from psycopg import sql
 from test_auth_api import csrf_headers, login, seed_user
 from test_database import pytestmark as database_mark
 from test_document_upload_api import DOCUMENTS, PDF, client_for, upload
 from test_document_upload_api import inspector as inspector
 
+from contextops.modules.documents.local_storage import LocalDocumentStorage
+from contextops.modules.documents.storage import StoredSource
 from contextops.modules.identity.domain import Role
 
 pytestmark = database_mark
@@ -66,6 +72,86 @@ def test_document_read_filters_cursor_and_private_access(tmp_path: Path) -> None
         assert history.json()["items"][0]["status"] == "PENDING"
         assert client.get(private.headers["location"]).status_code == 404
         assert client.get(private.headers["location"] + "/versions").status_code == 404
+        denied = client.get(
+            private.headers["location"] + "/download",
+            params={
+                "version_id": private.json()["latest_version_id"],
+            },
+        )
+        assert (
+            denied.status_code == 404 and denied.json()["code"] == "DOCUMENT_NOT_FOUND"
+        )
+
+
+def test_delete_during_reindex_copy_prevents_publication(
+    tmp_path: Path,
+    inspector: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admin = seed_user(role=Role.ADMIN)
+    with client_for(tmp_path, "198.51.100.98") as client:
+        login(client, admin.email)
+        headers = csrf_headers(client)
+        uploaded = upload(client, headers)
+        assert uploaded.status_code == 202
+        document_id = uploaded.json()["id"]
+        source_version = UUID(uploaded.json()["latest_version_id"])
+        url = uploaded.headers["location"]
+        inspector.execute(
+            "UPDATE knowledge.document_versions SET status = 'READY' WHERE id = %s",
+            (source_version,),
+        )
+        inspector.execute(
+            "UPDATE knowledge.documents SET active_version_id = %s WHERE id = %s",
+            (source_version, document_id),
+        )
+        copied, resume = Event(), Event()
+        original_put = LocalDocumentStorage.put
+
+        async def pause_after_copy(
+            storage: LocalDocumentStorage,
+            key: str,
+            chunks: AsyncIterable[bytes],
+        ) -> StoredSource:
+            result = await original_put(storage, key, chunks)
+            copied.set()
+            assert await asyncio.to_thread(resume.wait, 10)
+            return result
+
+        monkeypatch.setattr(LocalDocumentStorage, "put", pause_after_copy)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            reindex = pool.submit(
+                client.post,
+                url + "/reindex",
+                headers={
+                    **headers,
+                    "Idempotency-Key": uuid4().hex,
+                },
+            )
+            try:
+                assert copied.wait(10), "Reindex did not reach the source-copy boundary"
+                assert len(list(tmp_path.rglob("source.pdf"))) == 2
+                assert client.delete(url, headers=headers).status_code == 204
+            finally:
+                resume.set()
+            response = reindex.result(timeout=10)
+        assert (
+            response.status_code == 404
+            and response.json()["code"] == "DOCUMENT_NOT_FOUND"
+        )
+        assert [path.read_bytes() for path in tmp_path.rglob("source.pdf")] == [PDF]
+        assert inspector.execute(
+            "SELECT id FROM knowledge.document_versions WHERE document_id = %s",
+            (document_id,),
+        ).fetchall() == [(source_version,)]
+        assert inspector.execute(
+            "SELECT count(*) FROM knowledge.document_lifecycle_requests WHERE document_id = %s",
+            (document_id,),
+        ).fetchone() == (0,)
+        assert inspector.execute(
+            "SELECT job_type FROM infra.jobs WHERE resource_id IN (%s, %s) ORDER BY job_type",
+            (document_id, source_version),
+        ).fetchall() == [("DOCUMENT_CLEANUP",), ("DOCUMENT_INGESTION",)]
 
 
 def test_download_reindex_and_delete(

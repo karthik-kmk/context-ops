@@ -101,7 +101,7 @@ try {
         $preserved = Invoke-TransactionCompose exec -T postgres psql -X -At -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "SELECT name FROM identity.tenants WHERE slug = 'upgrade-sentinel';"
         if ($preserved -ne 'Upgrade sentinel') { throw 'V014 upgrade sentinel was not preserved.' }
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "DELETE FROM identity.tenants WHERE slug = 'upgrade-sentinel';"
-        'V014 to V015 upgrade preserved pre-existing identity data'
+        'Upgrade from V014 preserved pre-existing identity data'
     }
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info

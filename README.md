@@ -933,7 +933,7 @@ WHERE resource_type = 'employee'
 ORDER BY created_at DESC;
 ```
 
-The following commands verify a fresh V015 database and an upgrade preserving
+The following commands verify a fresh database at the current schema and an upgrade preserving
 a synthetic V014 identity fixture. Both projects use disposable resources.
 
 ```powershell
@@ -1010,6 +1010,22 @@ Use the operator's disposable environment to exercise replay and verify that
 it creates no duplicate durable job. Switch accounts and verify that filters
 and private results are cleared. Stop the review servers after verification.
 
+### Verify Stage 04 in disposable infrastructure
+
+From the repository root, run the upgrade regression and fresh-install security
+checks. Both use separate disposable databases and remove their own volumes.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -StageVerification -UpgradeFrom014
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/integration/verify_database_transactions.ps1 -SecurityOnly
+docker compose config --quiet
+git diff --check
+```
+
+Run `npm test`, `npm run lint`, `npm run typecheck`, and `npm run build` from
+`apps/web`. Live browser and Swagger review is deferred to final project
+review. Use disposable READY and FAILED documents for lifecycle checks.
+
 ### Connect the normal frontend to the local identity API
 
 These commands are for the operator to run manually. Stop the isolated fixture
@@ -1045,8 +1061,8 @@ If role provisioning has never been run on this volume, run
 docker compose run --rm flyway info
 ```
 
-The last recorded local startup was at V014. If info shows V015 pending,
-review the migration and apply it only after explicit operator approval.
+The Stage 04 document APIs require migrations through V018. If info shows
+pending migrations, review them and apply them only with operator approval.
 If all approved migrations are already applied, skip the migrate command.
 
 ```powershell
@@ -1057,7 +1073,7 @@ docker compose up -d --build --wait backend
 curl.exe -i http://127.0.0.1:8000/health/ready
 ```
 
-Expect successful validation at V015 or a later approved version, no pending
+Expect successful validation at V018 or a later approved version, no pending
 migrations, and readiness HTTP 200. The backend starts after the Flyway gate
 succeeds and connects as `contextops_app`. The persistent volume stays in
 place.

@@ -111,3 +111,13 @@ class WorkerSettings(ServiceSettings):
     postgres_max_overflow: Annotated[int, Field(ge=0, le=50)] = 1
     valkey_host: Host
     document_storage_root: Path
+
+
+class DispatcherSettings(ServiceSettings):
+    postgres_user: Literal["contextops_dispatcher"] = "contextops_dispatcher"
+    postgres_password: SecretStr = Field(
+        repr=False, min_length=1, validation_alias="CONTEXTOPS_DISPATCHER_PASSWORD"
+    )
+    postgres_pool_size: Annotated[int, Field(ge=1, le=50)] = 2
+    postgres_max_overflow: Annotated[int, Field(ge=0, le=50)] = 1
+    valkey_host: Host

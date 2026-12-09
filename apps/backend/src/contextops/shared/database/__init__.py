@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from contextops.shared.config import Settings, WorkerSettings
+from contextops.shared.config import DispatcherSettings, Settings, WorkerSettings
 
 _SET_IDENTITY = text(
     "SELECT set_config('app.tenant_id', :tenant_id, true), "
@@ -20,7 +20,9 @@ _SET_IDENTITY = text(
 _ACTIVE_IDENTITY = text("SELECT identity.is_active_employee()")
 
 
-def create_database_engine(settings: Settings | WorkerSettings) -> AsyncEngine:
+def create_database_engine(
+    settings: Settings | WorkerSettings | DispatcherSettings,
+) -> AsyncEngine:
     password = settings.postgres_password
     if password is None:
         raise ValueError("The database password is required")
@@ -39,11 +41,9 @@ def create_database_engine(settings: Settings | WorkerSettings) -> AsyncEngine:
         pool_pre_ping=True,
         hide_parameters=True,
         connect_args={
-            "application_name": (
-                "contextops-worker"
-                if isinstance(settings, WorkerSettings)
-                else "contextops-api"
-            ),
+            "application_name": settings.postgres_user.replace("_", "-")
+            if not isinstance(settings, Settings)
+            else "contextops-api",
             "connect_timeout": settings.postgres_pool_timeout_seconds,
             "options": f"-c statement_timeout={settings.postgres_statement_timeout_ms}",
         },

@@ -42,6 +42,7 @@ services:
       CONTEXTOPS_APP_PASSWORD: ${CONTEXTOPS_APP_PASSWORD:-}
       CONTEXTOPS_WORKER_PASSWORD: ${CONTEXTOPS_WORKER_PASSWORD:-}
       CONTEXTOPS_MAINTENANCE_PASSWORD: ${CONTEXTOPS_MAINTENANCE_PASSWORD:-}
+      CONTEXTOPS_DISPATCHER_PASSWORD: ${CONTEXTOPS_DISPATCHER_PASSWORD:-}
     volumes:
       - ./database/bootstrap:/bootstrap:ro
     entrypoint: ["psql", "-X", "-q", "-f", "/bootstrap/provision_roles.sql"]
@@ -125,6 +126,27 @@ services:
       DOCUMENT_STORAGE_ROOT: /var/lib/contextops/documents
     volumes:
       - document_data:/var/lib/contextops/documents
+
+  outbox-dispatcher:
+    profiles: ["dispatcher"]
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+    build:
+      context: ./apps/backend
+      target: runtime
+    command: ["python", "-m", "contextops.bootstrap.dispatcher"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: contextops
+      POSTGRES_USER: contextops_dispatcher
+      CONTEXTOPS_DISPATCHER_PASSWORD: ${CONTEXTOPS_DISPATCHER_PASSWORD:-}
+      VALKEY_HOST: valkey
+      VALKEY_PORT: "6379"
 
   backend-dev:
     profiles: ["dev"]

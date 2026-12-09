@@ -5,6 +5,11 @@
 \getenv app_password CONTEXTOPS_APP_PASSWORD
 \getenv worker_password CONTEXTOPS_WORKER_PASSWORD
 \getenv maintenance_password CONTEXTOPS_MAINTENANCE_PASSWORD
+\getenv dispatcher_password CONTEXTOPS_DISPATCHER_PASSWORD
+\if :{?dispatcher_password}
+\else
+\set dispatcher_password ''
+\endif
 
 BEGIN;
 -- Keep password-bearing statements out of PostgreSQL's standard statement logs.
@@ -26,6 +31,9 @@ INSERT INTO provision_credentials VALUES
     ('contextops_app', :'app_password'),
     ('contextops_worker', :'worker_password'),
     ('contextops_maintenance', :'maintenance_password');
+
+INSERT INTO provision_credentials
+SELECT 'contextops_dispatcher', :'dispatcher_password' WHERE :'dispatcher_password' <> '';
 
 SELECT count(DISTINCT password) = count(*) AND bool_and(password <> :'admin_password')
     AS distinct_passwords
@@ -53,13 +61,22 @@ BEGIN
         JOIN pg_roles AS role ON role.oid = membership.member
         JOIN pg_roles AS granted_role ON granted_role.oid = membership.roleid
         WHERE (
-            role.rolname IN (SELECT role_name FROM provision_credentials)
+            (role.rolname IN (SELECT role_name FROM provision_credentials)
+             OR role.rolname = 'contextops_dispatcher')
             AND NOT (role.rolname = 'contextops_migrator' AND granted_role.rolname = ANY(function_owners)
                      AND NOT membership.inherit_option AND NOT membership.admin_option AND membership.set_option)
         ) OR role.rolname = ANY(function_owners)
           OR (granted_role.rolname = ANY(function_owners) AND role.rolname <> 'contextops_migrator')
     ) THEN
         RAISE EXCEPTION 'A provisioned role already has memberships. Review them before provisioning.';
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'contextops_dispatcher') THEN
+        CREATE ROLE contextops_dispatcher NOLOGIN;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'contextops_dispatcher'
+        AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication OR rolinherit)) THEN
+        ALTER ROLE contextops_dispatcher NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION NOINHERIT;
     END IF;
 
     FOREACH function_owner IN ARRAY function_owners LOOP
@@ -78,6 +95,12 @@ FROM provision_credentials AS credentials
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = credentials.role_name)
 \gexec
 
+SELECT format('ALTER ROLE contextops_dispatcher PASSWORD %L', password)
+FROM provision_credentials
+WHERE role_name = 'contextops_dispatcher'
+    AND NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'contextops_dispatcher')
+\gexec
+
 SELECT format(
     'ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS',
     role_name
@@ -88,7 +111,8 @@ FROM provision_credentials
 REVOKE ALL ON DATABASE contextops FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE contextops TO
-    contextops_migrator, contextops_app, contextops_worker, contextops_maintenance;
+    contextops_migrator, contextops_app, contextops_worker, contextops_maintenance,
+    contextops_dispatcher;
 GRANT CREATE ON DATABASE contextops TO contextops_migrator;
 GRANT contextops_identity_definer, contextops_job_definer, contextops_retention_definer,
       contextops_lifecycle_definer, contextops_audit_reader

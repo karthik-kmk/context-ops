@@ -4,7 +4,8 @@ param(
     [switch]$ReviewBootstrap,
     [switch]$ReviewAuth,
     [switch]$UpgradeFrom014,
-    [switch]$WorkerVerification
+    [switch]$WorkerVerification,
+    [switch]$DeliveryVerification
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,12 +39,23 @@ services:
       - ./tests/integration:/verification:ro
 '@
 
+if ($DeliveryVerification) { $WorkerVerification = $true }
+
 if ($WorkerVerification) {
     $override += @'
 
   ingestion-worker:
     volumes:
       - ./tests/integration:/verification:ro
+    environment:
+      LOG_LEVEL: INFO
+'@
+}
+
+if ($DeliveryVerification) {
+    $override += @'
+
+  outbox-dispatcher:
     environment:
       LOG_LEVEL: INFO
 '@
@@ -93,6 +105,7 @@ if ($ReviewAuth) {
 
 $passwordKeys = @('POSTGRES_PASSWORD', 'CONTEXTOPS_MIGRATOR_PASSWORD', 'CONTEXTOPS_APP_PASSWORD',
                   'CONTEXTOPS_WORKER_PASSWORD', 'CONTEXTOPS_MAINTENANCE_PASSWORD')
+if ($DeliveryVerification) { $passwordKeys += 'CONTEXTOPS_DISPATCHER_PASSWORD' }
 $originalPasswords = @{}
 
 try {
@@ -172,6 +185,9 @@ try {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check
     }
+    if ($DeliveryVerification) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_DELIVERY_INTEGRATION=1 backend-dev pytest tests/integration/test_ingestion_delivery.py
+    }
     Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
     if ($WorkerVerification) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check . /verification/verify_worker.py
@@ -191,6 +207,31 @@ try {
         }
         Invoke-TransactionCompose stop ingestion-worker
         Invoke-TransactionCompose run --rm --no-deps ingestion-worker python /verification/verify_worker.py
+        if ($DeliveryVerification) {
+            $snapshotSql = @'
+SELECT md5(string_agg(j.id || ':' || j.status || ':' || j.attempt_count ||
+                      ':' || e.id || ':' || e.status || ':' || e.attempt_count, ',' ORDER BY j.id, e.id))
+FROM infra.jobs AS j JOIN infra.outbox_events AS e ON e.job_id = j.id
+WHERE j.queue_name = 'ingestion';
+'@
+            $beforeDispatch = Invoke-TransactionCompose exec -T postgres psql -X -At -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c $snapshotSql
+            if (-not $beforeDispatch) { throw 'Expected synthetic pending ingestion rows for the gate check.' }
+            Invoke-TransactionCompose up -d --build --wait --wait-timeout 60 outbox-dispatcher
+            Invoke-TransactionCompose exec -T outbox-dispatcher python -c "import os; assert os.getuid() != 0; assert os.environ['POSTGRES_USER'] == 'contextops_dispatcher'; assert {'CONTEXTOPS_MIGRATOR_PASSWORD', 'CONTEXTOPS_WORKER_PASSWORD', 'CONTEXTOPS_APP_PASSWORD', 'POSTGRES_PASSWORD', 'PGPASSWORD'}.isdisjoint(os.environ)"
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+                $dispatcherLog = (Invoke-TransactionCompose logs --no-color outbox-dispatcher) -join "`n"
+                if ($dispatcherLog -match 'ingestion_dispatch_gated') { break }
+                Start-Sleep -Milliseconds 250
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($dispatcherLog -notmatch 'ingestion_dispatch_gated') { throw "Dispatcher did not start.`n$dispatcherLog" }
+            Invoke-TransactionCompose stop outbox-dispatcher
+            $dispatcherLog = (Invoke-TransactionCompose logs --no-color outbox-dispatcher) -join "`n"
+            if ($dispatcherLog -notmatch 'dispatcher_stopped') { throw 'Dispatcher shutdown was not clean.' }
+            $afterDispatch = Invoke-TransactionCompose exec -T postgres psql -X -At -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c $snapshotSql
+            if ($beforeDispatch -ne $afterDispatch) { throw 'The gated dispatcher changed ingestion delivery state.' }
+            'Dispatcher started and stopped cleanly with ingestion delivery state unchanged'
+        }
         return
     }
     if ($StageVerification) {
@@ -251,7 +292,7 @@ try {
     try {
         # This randomly named project owns its own database volume.
         if ($WorkerVerification) {
-            Invoke-TransactionCompose --profile dev --profile worker down --volumes --rmi local
+            Invoke-TransactionCompose --profile dev --profile worker --profile dispatcher down --volumes --rmi local
         } else {
             Invoke-TransactionCompose down --volumes
         }

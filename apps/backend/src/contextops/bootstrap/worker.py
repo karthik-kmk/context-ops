@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from contextops.shared.config import WorkerSettings
+from contextops.shared.config import DispatcherSettings, WorkerSettings
 from contextops.shared.database import (
     UnitOfWork,
     create_database_engine,
@@ -31,7 +31,7 @@ class JobReference(BaseModel):
     job_id: UUID
 
 
-def create_celery_app(settings: WorkerSettings) -> Celery:
+def create_celery_app(settings: WorkerSettings | DispatcherSettings) -> Celery:
     broker_url = URL.create(
         "redis", host=settings.valkey_host, port=settings.valkey_port, database="1"
     ).render_as_string()

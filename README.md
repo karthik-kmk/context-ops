@@ -359,6 +359,43 @@ ingestion-routed execution. The probe checks the worker's restricted SQL login,
 credential isolation, subscription, and clean shutdown with results disabled.
 The harness removes its own Compose containers, images and volumes.
 
+### Ingestion delivery and outbox dispatcher
+
+TASK-05.02 gates production publication until the ingestion handler is
+registered in TASK-05.06. The opt-in service checks its PostgreSQL and Valkey
+connections, reports `ingestion_dispatch_gated`, and waits for shutdown.
+To start it at final review, add a distinct `CONTEXTOPS_DISPATCHER_PASSWORD`
+to the local `.env` and rerun role provisioning before applying V019.
+Provisioning creates the dispatcher role with login disabled if the password
+is absent. Reprovisioning preserves a login's existing password.
+
+```powershell
+docker compose run --rm db-provision
+docker compose run --rm flyway info
+docker compose up -d --build outbox-dispatcher
+docker compose logs --tail 50 outbox-dispatcher
+docker compose stop outbox-dispatcher
+```
+
+Expect the gated startup log and `dispatcher_stopped` on shutdown. The service
+uses only the dispatcher credential. The worker and dispatcher publish no
+host ports. Use the disposable harness to exercise delivery with synthetic
+jobs and real PostgreSQL and Valkey:
+
+```powershell
+./tests/integration/verify_database_transactions.ps1 -DeliveryVerification
+```
+
+Expect concurrent dispatchers to claim disjoint batches of at most 50. A
+failed publication backs off in PostgreSQL. A crash after publication and
+before acknowledgment can cause a duplicate message. Duplicate deliveries
+produce one job owner, expired claims recover with new fences, and stale
+owners cannot update newer attempts. Lost broker messages become eligible
+for republication in the same outbox slot. Cancellation fences both
+publication and work, and an exhausted reindex leaves the prior READY
+version active. The harness checks transaction rollback, role isolation and
+clean shutdown, then removes its disposable project.
+
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 
 After provisioning and migrating, connect to `127.0.0.1:5433` in DBeaver as `contextops_admin` on database `contextops` and run the following queries.

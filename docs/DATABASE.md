@@ -149,6 +149,15 @@ V007 treats job tenant ownership as fixed at creation. Outbox tenant IDs match t
 - Celery JSON ID-only tasks, late ack, reject_on_worker_lost, prefetch 1, ignore_result, broker startup retry, visibility timeout initially 3600s. No result backend. Duplicate delivery expected.
 - Atomic job claim on eligible state/time/attempt count; lease 60s, heartbeat 15s, new claim token. Critical writes check token and lease in same transaction with appropriate row locking. CPU work must not block heartbeat. Recover stale leases/claims every 30s; lost queued tasks and interrupted graph handoffs every 60s. External dispatch uncertainty is reconciled, not retried.
 - Durable retry transaction schedules new outbox event, RETRY_WAIT and available_at. Exponential backoff+jitter; ingestion/reindex 3 attempts, knowledge/agent 2 when safe, action only proven-safe bounded retries, reconciliation 5 per automatic cycle, cleanup 5. Failed jobs retained; no separate DLQ.
+- V019 assigns each ingestion delivery a `job_attempt` outbox slot. Initial
+  jobs use slot zero, and a durable retry inserts the next slot in the same
+  transaction as the state transition. The dispatcher reuses the current slot
+  after an expired publication lease or when an acknowledged job stays queued
+  for at least 60 seconds. Broker outages use capped backoff on that slot.
+  The dispatcher publishes between the claim and acknowledgment transactions.
+  A crash after publication can redeliver the same ID. Job claiming is fenced by the
+  version generation, attempt, random token and unexpired lease. Document
+  transitions lock the document before the job, consistent with soft deletion.
 - Beat: approval expiry and uncertain scan 60s; expired OAuth/session/grant and orphan storage cleanup hourly; retention daily. Maintenance idempotent, non-overlapping. PostgreSQL recovers work even after broker loss.
 
 ## 8. Relationships (Mermaid ER)
@@ -213,7 +222,12 @@ NOLOGIN owners hold the minimum privileges for pre-authentication, job lookup, e
 
 App and worker credential privileges are limited by active owner context and reserved for trusted backend operations. API handlers must keep encrypted credential fields and password hashes out of user responses. App retrieval policies expose active READY chunks only. Worker staging policies additionally permit managed PENDING and PROCESSING chunks, so worker retrieval queries must apply the active READY predicates explicitly, in both branches. Custom GUCs are set by trusted application code after authentication or authoritative job resolution. They are not authentication against arbitrary SQL executed as a trusted login.
 
-The dispatcher, MCP, and checkpointer logins and grants follow their respective service tasks. Checkpoint data tables are forced with no runtime policy yet. Cross-tenant recovery transitions and audit retention remain runtime implementation work.
+V019 limits `contextops_dispatcher` to ingestion job routing and outbox columns
+under forced RLS, with job updates restricted to queuing eligible states. The
+worker can discover expired ingestion IDs through a bounded function and must
+resolve and recheck the active owner in each transition. Ineligible owners
+are skipped by recovery and revisited on later scans. The MCP and checkpointer
+logins and audit retention follow their respective service tasks.
 
 ## 10. Retention defaults
 
@@ -264,6 +278,7 @@ Configurable development defaults, not regulatory guarantees. Cleanup dependency
 | V016 | document_version_metadata |
 | V017 | document_upload_requests |
 | V018 | document_lifecycle |
+| V019 | ingestion_delivery |
 
 Add circular and cross-module FKs after referenced tables exist. Deferred current-version constraints where needed. Privileged extension provisioning if required by installation. Separate development seeds. Flyway one-shot Compose service after PostgreSQL health; API/workers/dispatcher/MCP start only on success. Applied migrations immutable; forward fixes, checksum validation, clean disabled for persistent environments. Integration tests use identical migrations. Pin checkpoint library version and verify its internal migration history compatibility. Verify Flyway Community distribution/version compatibility before implementation.
 

@@ -470,6 +470,61 @@ one additional token. Every emitted embedding input fits the model ceiling.
 The offline suite also checks Unicode source coverage, nested lists, and
 header context across chunks split from an oversized table cell.
 
+### Local BGE embeddings
+
+The CPU adapter uses the MIT-licensed BGE-small-en-v1.5 checkpoint at the
+same revision as the tokenizer above. It reuses the parser extra's locked
+CPU PyTorch, Transformers, and Tokenizers packages. The model emits
+384-dimensional CLS vectors. Document inputs are the exact chunker strings.
+Retrieval queries use the instruction from the pinned model card.
+
+From the repository root, provision the pinned files using the verified
+`$tokenizer` from the preceding section:
+
+```powershell
+$model = Join-Path $env:LOCALAPPDATA 'ContextOps/bge-small-en-v1.5'
+New-Item -ItemType Directory -Force $model | Out-Null
+$source = 'https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a'
+Copy-Item -LiteralPath $tokenizer -Destination (Join-Path $model 'tokenizer.json')
+foreach ($name in 'config.json', 'model.safetensors') {
+    curl.exe -fL "$source/$name" -o (Join-Path $model $name)
+    if ($LASTEXITCODE -ne 0) { throw "Could not provision $name" }
+}
+$hashes = @{
+    'tokenizer.json' = 'd241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66'
+    'config.json' = '094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750'
+    'model.safetensors' = '3c9f31665447c8911517620762200d2245a2518d6e7208acc78cd9db317e21ad'
+}
+foreach ($name in $hashes.Keys) {
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $model $name)).Hash -ne $hashes[$name]) {
+        throw "BGE checksum mismatch for $name"
+    }
+}
+docker build --platform linux/amd64 --target parser-development -t contextops-bge-check ./apps/backend
+if ($LASTEXITCODE -ne 0) { throw 'BGE verification image build failed' }
+try {
+    docker run --rm --network none --read-only --tmpfs /tmp --memory 4g --cpus 2 --mount "type=bind,source=$model,target=/models,readonly" -e CONTEXTOPS_BGE_MODEL_DIR=/models -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 contextops-bge-check python -m pytest -s -o cache_dir=/tmp/bge-pytest tests/unit/test_bge_embedding.py
+    if ($LASTEXITCODE -ne 0) { throw 'BGE smoke test failed' }
+} finally {
+    docker image rm contextops-bge-check
+}
+```
+
+Expect ordered finite unit vectors, single-item and batch results that agree
+within numerical tolerance, a higher score for the related fixture, and a
+typed rejection at 513 tokens. Repeated calls reuse the loaded model. An empty
+document batch returns an empty result and blank strings fail validation.
+
+The offline Linux fixture measured a 14.901-second cold load, a 71 ms warm
+batch of eight, and 563 MiB peak process RSS with two CPU threads. These
+figures apply to the synthetic inputs and verification container.
+
+Construct the adapter in the worker child. Each instance runs one request
+at a time off the event loop, with a default batch size of eight and two CPU
+threads. Cancellation or a caller timeout stops waiting. An active request
+keeps its slot until the CPU work completes. Production ingestion remains
+gated until TASK-05.06.
+
 The parser reads through the private storage port and uses the existing PDF
 signature and text preflight. The Docling child uses two CPU threads, a
 120-second wall limit, a 180-second CPU limit, 4 GiB address space, and

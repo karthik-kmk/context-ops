@@ -38,5 +38,8 @@ class BgeTokenizer:
     def count(self, text: str, *, special_tokens: bool = False) -> int:
         return len(self._tokenizer.encode(text, add_special_tokens=special_tokens).ids)
 
+    def encode(self, text: str) -> tuple[int, ...]:
+        return tuple(self._tokenizer.encode(text, add_special_tokens=True).ids)
+
     def offsets(self, text: str) -> tuple[tuple[int, int], ...]:
         return tuple(self._tokenizer.encode(text, add_special_tokens=False).offsets)

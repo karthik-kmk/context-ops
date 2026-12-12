@@ -50,3 +50,20 @@ strict = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[project.optional-dependencies]
+ingestion-parser = [
+    "docling-slim[convert-core,format-pdf,models-local]==2.157.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "opencv-python-headless==4.14.0.94; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torch==2.15.0+cpu; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torchvision==0.29.2+cpu; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }
+torchvision = { index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

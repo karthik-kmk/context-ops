@@ -1,0 +1,16 @@
+# TASK-05.03 — Structure-aware PDF parsing
+
+## Objective
+Implement the local PDF parser component for document ingestion. Follow AGENTS.md and the canonical HLD, LLD, DATABASE and API documents. Keep the production ingestion gate closed until TASK-05.06.
+
+## Tasks
+1. Inspect existing PDF validation, storage and ingestion contracts. Define a typed DocumentParserPort and normalized document/block representation in the documents module, independent of Docling types. Preserve reading order, heading hierarchy, paragraphs, lists, table headers/cells and page provenance (including multi-page blocks). Use consistent one-based page references. Do not invent missing provenance.
+2. Propose exact Docling and required transitive dependency versions, licenses (including model weights), Python 3.12 compatibility, CPU/RAM/disk requirements and lockfile impact. Stop for approval before adding dependencies. Use local CPU inference, disable OCR and remote services, and document explicit model provisioning/cache paths. No paid APIs or silent runtime model downloads. Keep model initialization lazy and reusable where compatible with process isolation.
+3. Implement the adapter using existing storage and PDF validation boundaries. Enforce existing 25,000,000-byte and 200-page limits; reject malformed, encrypted, image-only and empty documents, while supporting mixed text/image documents without OCR. Bound parser execution time, memory and output; isolate expensive parsing from the worker event loop, ensure timeout/cancellation terminates parsing and cleans temporary resources. Use typed failures distinguishing permanent invalid input from transient infrastructure failures. Do not log document content or expose internal paths. No database transactions during parsing. Preserve table structure without silently flattening away header associations.
+4. Test normalized output, headings, lists, tables, reading order, page provenance, mixed pages, invalid PDFs, missing models, timeout/cancellation and cleanup. Use synthetic non-sensitive PDFs and deterministic unit doubles plus a real local Docling smoke test. Report any model provisioning or resource limitations explicitly. Run existing Linux regression, Ruff, mypy, lockfile and Compose checks as applicable. No unrelated refactors, schema changes, chunking, embeddings, job activation or production dispatcher enablement.
+
+## Manual verification (deferred)
+Document reproducible commands for explicit local model provisioning and a disposable parser smoke test with a synthetic multi-page PDF containing headings, paragraphs, lists and a table. Expected: ordered structured blocks with correct page references and table header associations; no OCR or external inference. Invalid/encrypted/image-only PDFs return typed permanent failures; timeout terminates parsing and leaves no temporary files or child processes. Existing pending ingestion rows remain unchanged. Do not run persistent development services or modify persistent data.
+
+## Completion
+Update only relevant implementation documentation. Report actual tests, model versions/licenses, measured resource observations if available, skipped checks and limitations. Manual review remains deferred. Stop at READY_FOR_REVIEW (or BLOCKED if approval or provisioning is required). Do not commit, push or start the next task.

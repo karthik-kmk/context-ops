@@ -21,6 +21,11 @@ RUN uv sync --locked --no-editable \
 USER contextops
 CMD ["pytest"]
 
+FROM development AS parser-development
+USER root
+RUN UV_HTTP_TIMEOUT=120 UV_CONCURRENT_DOWNLOADS=4 uv sync --locked --no-editable --extra ingestion-parser
+USER contextops
+
 FROM build AS runtime-build
 RUN uv sync --locked --no-dev --no-editable
 

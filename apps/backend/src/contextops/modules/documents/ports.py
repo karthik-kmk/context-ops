@@ -10,6 +10,16 @@ from .domain import (
     NewDocumentVersion,
     Visibility,
 )
+from .parsed_document import ParsedDocument
+
+
+class DocumentParserPort(Protocol):
+    """Parse a stored PDF.
+
+    Invalid input raises PdfValidationError. Runtime failures raise ParserUnavailable.
+    """
+
+    async def parse(self, storage_key: str) -> ParsedDocument: ...
 
 
 class DocumentRepository(Protocol):

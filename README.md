@@ -396,6 +396,47 @@ publication and work, and an exhausted reindex leaves the prior READY
 version active. The harness checks transaction rollback, role isolation and
 clean shutdown, then removes its disposable project.
 
+### Offline PDF parser
+
+The parser extra targets Linux x86-64 with Python 3.12. The verification
+image enables `ingestion-parser` with Docling Slim 2.157.0 (MIT), CPU-only
+PyTorch 2.15.0 and TorchVision 0.29.2. TableFormer uses Headless OpenCV
+4.14.0.94 for image preprocessing. The weights are Heron
+`8f39ad3c0b4c58e9c2d2c84a38465abf757272d8` (Apache-2.0) and TableFormer
+Accurate `v2.3.0` at `fc0f2d45e2218ea24bce5045f58a389aed16dc23`
+(CDLA-Permissive-2.0). The two checkpoints total about 384 MB. Allow 3 GiB of
+free disk for the image and weights, and 4 GiB RAM for the test container.
+
+Choose a local model directory and explicitly provision it before running the
+disposable test from the repository root:
+
+```powershell
+$models = Join-Path $env:LOCALAPPDATA 'ContextOps/pdf-models'
+./tests/integration/provision_pdf_parser_models.ps1 -Destination $models
+./tests/integration/verify_pdf_parser.ps1 -ModelDirectory $models
+```
+
+Provisioning verifies SHA-256 for every artifact. Verification mounts this
+directory read-only at `/models` and disables container networking. Expect
+ordered headings, paragraphs and lists, one-based page references, and a
+table with column headers aligned to their cells. Invalid, encrypted, empty
+and image-only inputs fail with typed validation codes. A missing model
+directory, resource limit, or timeout reports a typed infrastructure failure.
+The timeout and cancellation tests check that the child exits and both
+temporary file handles close. The harness removes its container and image.
+The chosen model cache is available for repeat verification.
+
+The two-page offline smoke fixture took about 25 seconds and used about
+1.25 GiB peak child RSS with two CPU threads. This measures the fixture
+only. Larger or more complex PDFs can hit the parser's limits.
+
+The parser reads through the private storage port and uses the existing PDF
+signature and text preflight. The Docling child uses two CPU threads, a
+120-second wall limit, a 180-second CPU limit, 4 GiB address space, and
+16 MiB of normalized output. Each document loads the local models lazily and
+reuses them across its pages. OCR, remote services, plugins, and runtime
+downloads are disabled. TASK-05.06 owns production ingestion wiring.
+
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 
 After provisioning and migrating, connect to `127.0.0.1:5433` in DBeaver as `contextops_admin` on database `contextops` and run the following queries.

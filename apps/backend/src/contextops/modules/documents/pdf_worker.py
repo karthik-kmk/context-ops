@@ -10,6 +10,7 @@ class PdfCheck(IntEnum):
     ENCRYPTED = 11
     PAGE_LIMIT = 12
     NO_TEXT = 13
+    RESOURCE_LIMIT = 14
 
 
 def main() -> PdfCheck:
@@ -31,6 +32,8 @@ def main() -> PdfCheck:
         if any(page.extract_text().strip() for page in reader.pages):
             return PdfCheck.VALID
         return PdfCheck.NO_TEXT
+    except MemoryError:
+        return PdfCheck.RESOURCE_LIMIT
     except Exception:
         # The child reports fixed status codes for parser failures.
         return PdfCheck.MALFORMED

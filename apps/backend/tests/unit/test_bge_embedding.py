@@ -134,6 +134,13 @@ def test_missing_corrupt_and_failing_backends_return_typed_errors(tmp_path):
         assert str(failure.value) == code.value
 
 
+def test_bad_checksum_is_an_integrity_failure(tmp_path):
+    (tmp_path / "config.json").write_text("{}")
+    with pytest.raises(EmbeddingError) as failure:
+        asyncio.run(BgeEmbedding(tmp_path).embed_query("fixture"))
+    assert failure.value.code is EmbeddingErrorCode.MODEL_INTEGRITY_FAILED
+
+
 def test_cancelled_call_holds_slot_until_inference_finishes():
     started = Event()
     allow_completion = Event()

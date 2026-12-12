@@ -1,19 +1,24 @@
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import Row, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.sql.elements import TextClause
 
 from contextops.shared.database import AuthorizationContext, UnitOfWork
 from contextops.shared.embedding import EmbeddingModel, EmbeddingVector
 
-from .application import RetrievalAccessDenied, RetrievalDatabaseError
+from .application import (
+    RetrievalAccessDenied,
+    RetrievalDatabaseError,
+    RetrievalDatabaseUnavailable,
+)
 from .domain import (
+    ChunkEvidence,
     EvidenceCandidate,
     KeywordCandidate,
-    KeywordQuery,
     RetrievalQuery,
-    VectorQuery,
 )
 
 _METADATA = """
@@ -57,6 +62,22 @@ _KEYWORD_SEARCH = text(f"""
     ORDER BY keyword_score DESC, c.id ASC
     LIMIT :limit
 """)
+_CURRENT_EVIDENCE = text(f"""
+    SELECT {_METADATA}
+    {_JOIN}
+    {_SCOPE}
+      AND c.id = ANY(CAST(:chunks AS uuid[]))
+""")
+_TRANSIENT_SQLSTATES = {
+    "40001",
+    "40P01",
+    "55P03",
+    "57014",
+    "53300",
+    "57P01",
+    "57P02",
+    "57P03",
+}
 
 
 def _scope_params(
@@ -85,7 +106,21 @@ async def _search_rows(
             return list((await session.execute(statement, params)).all())
     except PermissionError:
         raise RetrievalAccessDenied("Caller is inactive or invalid") from None
-    except (SQLAlchemyError, TimeoutError):
+    except (PoolTimeout, TimeoutError):
+        raise RetrievalDatabaseUnavailable(failure_message) from None
+    except DBAPIError as exc:
+        state = getattr(exc.orig, "sqlstate", None) or ""
+        if state == "42501" or state.startswith("28"):
+            raise RetrievalAccessDenied("Retrieval authorization failed") from None
+        if (
+            exc.connection_invalidated
+            or state.startswith("08")
+            or state in _TRANSIENT_SQLSTATES
+            or (not state and isinstance(exc, OperationalError))
+        ):
+            raise RetrievalDatabaseUnavailable(failure_message) from None
+        raise RetrievalDatabaseError(failure_message) from None
+    except SQLAlchemyError:
         raise RetrievalDatabaseError(failure_message) from None
 
 
@@ -95,7 +130,7 @@ class PostgresVectorRepository:
 
     async def search(
         self,
-        query: VectorQuery,
+        query: RetrievalQuery,
         context: AuthorizationContext,
         vector: EmbeddingVector,
         model: EmbeddingModel,
@@ -135,7 +170,7 @@ class PostgresKeywordRepository:
         self._uow = uow
 
     async def search(
-        self, query: KeywordQuery, context: AuthorizationContext
+        self, query: RetrievalQuery, context: AuthorizationContext
     ) -> tuple[KeywordCandidate, ...]:
         params = {**_scope_params(query, context), "keyword": query.text}
         rows = await _search_rows(
@@ -157,3 +192,37 @@ class PostgresKeywordRepository:
             )
             for rank, row in enumerate(rows, 1)
         )
+
+
+class PostgresEvidenceRevalidator:
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    async def current(
+        self,
+        query: RetrievalQuery,
+        context: AuthorizationContext,
+        chunk_ids: tuple[UUID, ...],
+    ) -> dict[UUID, ChunkEvidence]:
+        params = {**_scope_params(query, context), "chunks": list(chunk_ids)}
+        rows = await _search_rows(
+            self._uow,
+            context,
+            _CURRENT_EVIDENCE,
+            params,
+            "Evidence revalidation failed",
+        )
+        return {
+            row.chunk_id: ChunkEvidence(
+                chunk_id=row.chunk_id,
+                document_id=row.document_id,
+                version_id=row.version_id,
+                document_name=row.document_name,
+                content=row.content,
+                section_heading=row.section_heading,
+                section_path=tuple(row.section_path),
+                page_references=tuple(row.page_references),
+                position=row.position,
+            )
+            for row in rows
+        }

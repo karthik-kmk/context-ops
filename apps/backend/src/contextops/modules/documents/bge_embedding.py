@@ -60,11 +60,15 @@ class _TorchBackend:
             return cast(list[list[float]], output.last_hidden_state[:, 0, :].tolist())
 
 
+class ModelIntegrityError(ValueError):
+    pass
+
+
 def verify_bge_artifacts(directory: Path) -> bytes:
     with (directory / "config.json").open("rb") as file:
         config_bytes = file.read(744)
     if sha256(config_bytes).hexdigest() != _CONFIG_SHA256:
-        raise ValueError("Model configuration checksum mismatch")
+        raise ModelIntegrityError("Model configuration checksum mismatch")
     for filename, size, expected in (
         ("tokenizer.json", 711_396, _TOKENIZER_SHA256),
         ("model.safetensors", 133_466_304, _WEIGHTS_SHA256),
@@ -74,7 +78,7 @@ def verify_bge_artifacts(directory: Path) -> bytes:
                 os.fstat(file.fileno()).st_size != size
                 or file_digest(file, "sha256").hexdigest() != expected
             ):
-                raise ValueError("Model artifact checksum mismatch")
+                raise ModelIntegrityError("Model artifact checksum mismatch")
     return config_bytes
 
 
@@ -98,7 +102,7 @@ def _load_backend(directory: Path, threads: int) -> _Backend:
         or loading.get("mismatched_keys")
         or loading.get("error_msgs")
     ):
-        raise ValueError("BGE checkpoint is incomplete")
+        raise ModelIntegrityError("BGE checkpoint is incomplete")
     model.to(device="cpu", dtype=torch.float32)
     model.eval()
     return _TorchBackend(tokenizer, torch, model)
@@ -178,6 +182,10 @@ class BgeEmbedding:
         if backend is None:
             try:
                 backend = self._loader(self._directory, self._cpu_threads)
+            except ModelIntegrityError:
+                raise EmbeddingError(
+                    EmbeddingErrorCode.MODEL_INTEGRITY_FAILED
+                ) from None
             except Exception:
                 raise EmbeddingError(EmbeddingErrorCode.MODEL_UNAVAILABLE) from None
             self._backend = backend

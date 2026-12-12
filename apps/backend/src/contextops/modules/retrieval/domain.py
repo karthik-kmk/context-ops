@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 from uuid import UUID
 
 from contextops.modules.documents.domain import Visibility as Visibility
@@ -42,7 +43,7 @@ class RetrievalQuery:
 
 
 @dataclass(frozen=True, slots=True)
-class EvidenceMetadata:
+class ChunkEvidence:
     chunk_id: UUID
     document_id: UUID
     version_id: UUID
@@ -52,6 +53,10 @@ class EvidenceMetadata:
     section_path: tuple[str, ...]
     page_references: tuple[int, ...]
     position: int
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceMetadata(ChunkEvidence):
     rank: int
 
 
@@ -66,6 +71,24 @@ class KeywordQuery(RetrievalQuery):
 
 
 @dataclass(frozen=True, slots=True)
+class HybridQuery:
+    text: str
+    visibility: Visibility | None = None
+    document_ids: tuple[UUID, ...] = ()
+    limit: int = DEFAULT_CANDIDATE_LIMIT
+    branch_query: RetrievalQuery = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if type(self.limit) is not int or not 1 <= self.limit <= MAX_CANDIDATE_LIMIT:
+            raise InvalidQuery("Candidate limit must be between 1 and 20")
+        object.__setattr__(
+            self,
+            "branch_query",
+            RetrievalQuery(self.text, self.visibility, self.document_ids),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceCandidate(EvidenceMetadata):
     cosine_similarity: float
 
@@ -73,3 +96,47 @@ class EvidenceCandidate(EvidenceMetadata):
 @dataclass(frozen=True, slots=True)
 class KeywordCandidate(EvidenceMetadata):
     keyword_score: float
+
+
+class RetrievalMode(StrEnum):
+    HYBRID = "HYBRID"
+    VECTOR_ONLY = "VECTOR_ONLY"
+    KEYWORD_ONLY = "KEYWORD_ONLY"
+
+
+class RetrievalWarning(StrEnum):
+    VECTOR_UNAVAILABLE = "VECTOR_UNAVAILABLE"
+    KEYWORD_UNAVAILABLE = "KEYWORD_UNAVAILABLE"
+    RERANKER_UNAVAILABLE = "RERANKER_UNAVAILABLE"
+    RERANKER_TIMEOUT = "RERANKER_TIMEOUT"
+
+
+@dataclass(frozen=True, slots=True)
+class VectorRank:
+    rank: int
+    cosine_similarity: float
+
+
+@dataclass(frozen=True, slots=True)
+class KeywordRank:
+    rank: int
+    keyword_score: float
+
+
+@dataclass(frozen=True, slots=True)
+class HybridCandidate:
+    evidence: ChunkEvidence
+    rank: int
+    rrf_score: float
+    vector: VectorRank | None
+    keyword: KeywordRank | None
+    rrf_rank: int = 0
+    reranker_score: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HybridResult:
+    candidates: tuple[HybridCandidate, ...]
+    mode: RetrievalMode
+    warnings: tuple[RetrievalWarning, ...]
+    reranked: bool = False

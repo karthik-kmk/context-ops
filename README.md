@@ -639,6 +639,70 @@ by chunk ID. Stop-word and punctuation-only queries return no evidence.
 Only accessible active READY versions appear in results. The harness prints
 the restricted-role query plan and measured latency for a 5,000-chunk fixture.
 
+### Verify hybrid retrieval
+
+From the repository root, reuse the approved read-only BGE files under
+`$root/bge` and run:
+
+```powershell
+./tests/integration/verify_database_transactions.ps1 -HybridModels $root
+```
+
+Expect forklift evidence to rank first in both branches and receive both
+reciprocal-rank contributions once. The harness also checks keyword-only
+fallback, deterministic ties, and rejection of revoked or stale evidence.
+It reports warm branch and total latency on the two-chunk fixture.
+
+The internal hybrid use case defaults to 30 seconds for the vector branch,
+5 seconds for keyword search, and 35 seconds overall, including final
+revalidation. These bounds are configurable through `RetrievalDeadlines`.
+
+### Provision and verify the local MiniLM reranker
+
+Provision the Apache-2.0 [MiniLM model](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2/blob/233902d25c440f23af6f7d6e94d2946bac0bee0a/README.md)
+explicitly from its pinned revision. The adapter reuses the locked CPU parser
+extra and checks the three files before loading.
+
+```powershell
+$minilm = Join-Path $env:LOCALAPPDATA 'ContextOps/minilm-233902d'
+New-Item -Type Directory -Force $minilm | Out-Null
+$source = 'https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2/resolve/233902d25c440f23af6f7d6e94d2946bac0bee0a'
+$hashes = @{
+    'config.json' = '380e02c93f431831be65d99a4e7e5f67c133985bf2e77d9d4eba46847190bacc'
+    'tokenizer.json' = 'd241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66'
+    'model.safetensors' = '821d1aa69520101d6e0737f78a042ae25b19e5cb9160701909d10434f4aeb0ae'
+}
+foreach ($name in $hashes.Keys) {
+    $file = Join-Path $minilm $name
+    curl.exe --fail --location "$source/$name" --output "$file.part"
+    if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$file.part" -Algorithm SHA256).Hash -ne $hashes[$name]) {
+        throw "MiniLM artifact verification failed for $name"
+    }
+    Move-Item -LiteralPath "$file.part" -Destination $file -Force
+}
+./tests/integration/verify_database_transactions.ps1 -RerankerModels $minilm
+docker build --target parser-development -t contextops-minilm-check apps/backend
+docker run --rm --network none --cgroupns private --cpus 2 --memory 4g --mount "type=bind,source=$minilm,target=/models,readonly" -e CONTEXTOPS_MINILM_DIR=/models contextops-minilm-check pytest -s tests/unit/test_minilm_reranker.py
+docker image rm contextops-minilm-check
+```
+
+The pair budget is 512 tokens, including BERT's three special tokens. The
+full query must fit with room for at least one passage token. The adapter limits
+the heading prefix to 1,024 characters and then to 64 tokens or one quarter
+of the passage budget, whichever is smaller. It tokenizes at most 16,384
+body characters and keeps the body prefix that fits in the remaining token
+budget. Returned evidence retains the original heading and text. MiniLM emits
+raw relevance logits.
+
+Create one `MiniLMReranker` per serving process after forking and point it at
+the read-only model mount. Call `await reranker.warm_up()` before serving if
+the cold load should occur during startup. Warm requests default to batches
+of eight with two CPU threads and one inference slot. CPU thread settings are
+process-wide in PyTorch. The reranker defaults to a five-second deadline
+inside the overall retrieval deadline. A cold request can fall back to RRF while
+loading finishes in the occupied slot. Authorization is rechecked after
+scoring or fallback, and integrity failures propagate.
+
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 
 After provisioning and migrating, connect to `127.0.0.1:5433` in DBeaver as `contextops_admin` on database `contextops` and run the following queries.

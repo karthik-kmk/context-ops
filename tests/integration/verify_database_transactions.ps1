@@ -8,6 +8,8 @@ param(
     [switch]$DeliveryVerification,
     [string]$IngestionModels,
     [string]$RetrievalModels,
+    [string]$HybridModels,
+    [string]$RerankerModels,
     [switch]$KeywordVerification
 )
 
@@ -43,8 +45,8 @@ services:
 '@
 
 if ($IngestionModels) { $DeliveryVerification = $true }
-if ($IngestionModels -or $RetrievalModels) {
-    $modelRoot = if ($IngestionModels) { $IngestionModels } else { $RetrievalModels }
+if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels) {
+    $modelRoot = if ($IngestionModels) { $IngestionModels } elseif ($RetrievalModels) { $RetrievalModels } elseif ($HybridModels) { $HybridModels } else { $RerankerModels }
     $modelPath = (Resolve-Path -LiteralPath $modelRoot).Path.Replace('\', '/')
     $originalService = @'
   backend-dev:
@@ -98,7 +100,7 @@ if ($DeliveryVerification) {
 '@
 }
 
-if ($IngestionModels -or $RetrievalModels) {
+if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels) {
     $override += @'
 
 networks:
@@ -188,7 +190,7 @@ try {
         return
     }
     if (-not $SecurityOnly) {
-        if ($WorkerVerification -or $RetrievalModels -or $KeywordVerification) {
+        if ($WorkerVerification -or $RetrievalModels -or $KeywordVerification -or $HybridModels -or $RerankerModels) {
             Invoke-TransactionCompose --profile dev build backend-dev
         } else {
             Invoke-TransactionCompose --profile dev build backend-dev backend
@@ -240,8 +242,14 @@ try {
     if ($KeywordVerification) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev pytest -s tests/integration/test_keyword_retrieval_pg.py tests/unit/test_keyword_retrieval.py
     }
+    if ($HybridModels) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_HYBRID_MODEL_DIR=/models/bge backend-dev pytest -s tests/integration/test_hybrid_retrieval_pg.py tests/unit/test_hybrid_retrieval.py
+    }
+    if ($RerankerModels) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_MINILM_DIR=/models backend-dev pytest -s tests/integration/test_reranked_retrieval_pg.py tests/unit/test_hybrid_retrieval.py
+    }
     Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
-    if (($RetrievalModels -or $KeywordVerification) -and -not $WorkerVerification) {
+    if (($RetrievalModels -or $KeywordVerification -or $HybridModels -or $RerankerModels) -and -not $WorkerVerification) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check .
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check .
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src

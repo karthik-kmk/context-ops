@@ -430,6 +430,46 @@ The two-page offline smoke fixture took about 25 seconds and used about
 1.25 GiB peak child RSS with two CPU threads. This measures the fixture
 only. Larger or more complex PDFs can hit the parser's limits.
 
+### Document chunking
+
+The chunker uses parsed blocks in reading order with a 384-token content
+target and up to 48 tokens of overlap within a section. Its embedding input
+contains a bounded section and table-header prefix followed by the chunk
+content. The 512-token ceiling applies to this exact string including BGE
+special tokens. Full section paths and the original one-based page
+references are kept separately. The embedding stage consumes the emitted
+`embedding_input` string directly.
+
+Run the deterministic fixture checks from `apps/backend`:
+
+```powershell
+uv run --locked python -m pytest tests/unit/test_chunking.py
+```
+
+The real tokenizer check uses the MIT-licensed BGE-small-en-v1.5
+`tokenizer.json` at revision `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`.
+For final review, provision it explicitly into a local directory from
+the repository root, verify its SHA-256 digest, then mount it read-only
+for the network-disabled test:
+
+```powershell
+$tokenizer = Join-Path $env:TEMP 'contextops-bge-tokenizer.json'
+curl.exe -fL 'https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/tokenizer.json' -o $tokenizer
+if ($LASTEXITCODE -ne 0) { throw 'Tokenizer provisioning failed' }
+if ((Get-FileHash -LiteralPath $tokenizer -Algorithm SHA256).Hash -ne 'd241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66') {
+    throw 'Tokenizer checksum mismatch'
+}
+docker build --platform linux/amd64 --target parser-development -t contextops-chunker-check ./apps/backend
+docker run --rm --network none --mount "type=bind,source=$tokenizer,target=/tokenizer.json,readonly" -e CONTEXTOPS_BGE_TOKENIZER=/tokenizer.json contextops-chunker-check python -m pytest tests/unit/test_chunking.py
+docker image rm contextops-chunker-check
+```
+
+Expect stable chunks with source coverage and correct page references.
+The real tokenizer counts 512 tokens at the model boundary and 513 for
+one additional token. Every emitted embedding input fits the model ceiling.
+The offline suite also checks Unicode source coverage, nested lists, and
+header context across chunks split from an oversized table cell.
+
 The parser reads through the private storage port and uses the existing PDF
 signature and text preflight. The Docling child uses two CPU threads, a
 120-second wall limit, a 180-second CPU limit, 4 GiB address space, and

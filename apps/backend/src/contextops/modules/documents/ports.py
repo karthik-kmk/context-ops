@@ -11,6 +11,7 @@ from .domain import (
     Visibility,
 )
 from .parsed_document import ParsedDocument
+from .storage import StoredSource
 
 
 class DocumentParserPort(Protocol):
@@ -19,7 +20,9 @@ class DocumentParserPort(Protocol):
     Invalid input raises PdfValidationError. Runtime failures raise ParserUnavailable.
     """
 
-    async def parse(self, storage_key: str) -> ParsedDocument: ...
+    async def parse(
+        self, storage_key: str, *, expected_source: StoredSource | None = None
+    ) -> ParsedDocument: ...
 
 
 class DocumentRepository(Protocol):

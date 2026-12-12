@@ -10,7 +10,13 @@ from pydantic import TypeAdapter, ValidationError
 from .parsed_document import ParsedDocument, ParserUnavailable, ParseUnavailableCode
 from .pdf_validation import check_spooled_pdf
 from .pdf_worker import PdfCheck
-from .storage import DocumentStorage, PdfErrorCode, PdfValidationError, StorageError
+from .storage import (
+    DocumentStorage,
+    PdfErrorCode,
+    PdfValidationError,
+    StorageError,
+    StoredSource,
+)
 from .storage_stream import run_file_operation, write_pdf
 
 MAX_OUTPUT_BYTES = 16 * 1024 * 1024
@@ -62,20 +68,26 @@ class DoclingParser:
         self._timeout = timeout
         self._slots = CapacityLimiter(1)
 
-    async def parse(self, storage_key: str) -> ParsedDocument:
+    async def parse(
+        self, storage_key: str, *, expected_source: StoredSource | None = None
+    ) -> ParsedDocument:
         async with self._slots:
             try:
-                return await self._parse(storage_key)
+                return await self._parse(storage_key, expected_source)
             except TimeoutError:
                 raise ParserUnavailable(ParseUnavailableCode.TIMEOUT) from None
             except (OSError, StorageError, ValidationError):
                 raise ParserUnavailable(ParseUnavailableCode.INFRASTRUCTURE) from None
 
-    async def _parse(self, storage_key: str) -> ParsedDocument:
+    async def _parse(
+        self, storage_key: str, expected_source: StoredSource | None
+    ) -> ParsedDocument:
         # Both files are anonymous, private, and owned by the parent.
         with TemporaryFile() as source, TemporaryFile() as output:
             async with self._storage.open(storage_key) as chunks:
-                await write_pdf(source, chunks)
+                stored = await write_pdf(source, chunks)
+            if expected_source is not None and stored != expected_source:
+                raise PdfValidationError(PdfErrorCode.SOURCE_MISMATCH)
             checked = await check_spooled_pdf(source)
             if checked in _PDF_ERRORS:
                 raise PdfValidationError(_PDF_ERRORS[checked])

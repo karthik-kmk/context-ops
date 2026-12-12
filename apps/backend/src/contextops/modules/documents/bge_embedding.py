@@ -60,7 +60,7 @@ class _TorchBackend:
             return cast(list[list[float]], output.last_hidden_state[:, 0, :].tolist())
 
 
-def _load_backend(directory: Path, threads: int) -> _Backend:
+def verify_bge_artifacts(directory: Path) -> bytes:
     with (directory / "config.json").open("rb") as file:
         config_bytes = file.read(744)
     if sha256(config_bytes).hexdigest() != _CONFIG_SHA256:
@@ -75,7 +75,11 @@ def _load_backend(directory: Path, threads: int) -> _Backend:
                 or file_digest(file, "sha256").hexdigest() != expected
             ):
                 raise ValueError("Model artifact checksum mismatch")
+    return config_bytes
 
+
+def _load_backend(directory: Path, threads: int) -> _Backend:
+    config_bytes = verify_bge_artifacts(directory)
     tokenizer = BgeTokenizer(directory / "tokenizer.json")
     torch = import_module("torch")
     transformers = import_module("transformers")

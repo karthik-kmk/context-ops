@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from enum import StrEnum
 from typing import NamedTuple, cast
 from uuid import UUID
 
@@ -25,7 +26,7 @@ _LOCK_DOCUMENT = text("""
 
 _LOCK_JOB = text("""
     SELECT j.resource_id, v.ingestion_generation, j.attempt_count, j.max_attempts,
-           j.claim_token, j.correlation_id, v.status, d.active_version_id
+           j.claim_token, j.correlation_id, v.status, d.active_version_id, d.id, d.tenant_id
     FROM infra.jobs AS j
     JOIN knowledge.document_versions AS v ON (v.tenant_id, v.id) = (j.tenant_id, j.resource_id)
     JOIN knowledge.documents AS d ON (d.tenant_id, d.id) = (v.tenant_id, v.document_id)
@@ -53,6 +54,12 @@ _HEARTBEAT = text("""
     WHERE id = :job AND status = 'RUNNING' AND claim_token = :token
       AND attempt_count = :attempt AND lease_expires_at > clock_timestamp()
     RETURNING id
+""")
+
+_LIVE_FENCE = text("""
+    SELECT 1 FROM infra.jobs
+    WHERE id = :job AND status = 'RUNNING' AND claim_token = :token
+      AND attempt_count = :attempt AND lease_expires_at > clock_timestamp()
 """)
 
 _FINISH = text("""
@@ -96,6 +103,8 @@ class _Job(NamedTuple):
     correlation: UUID
     version_status: str
     active_version: UUID | None
+    document_id: UUID
+    tenant_id: UUID
 
     def matches(self, claim: IngestionClaim) -> bool:
         return (self.version, self.generation, self.attempt, self.token) == (
@@ -191,7 +200,36 @@ class PostgresIngestionJobs:
                 and await self._finish(session, claim, "SUCCEEDED", None) is not None
             )
 
-    async def fail(self, claim: IngestionClaim, failure: Failure) -> bool:
+    @asynccontextmanager
+    async def lock_processing(
+        self, claim: IngestionClaim
+    ) -> AsyncIterator[tuple[AsyncSession, UUID, UUID, UUID | None] | None]:
+        async with self._locked(claim.job_id) as locked:
+            if locked is not None:
+                session, job = locked
+                if (
+                    job.matches(claim)
+                    and job.version_status == "PROCESSING"
+                    and job.active_version != job.version
+                    and await self.has_live_fence(session, claim)
+                ):
+                    yield session, job.tenant_id, job.document_id, job.active_version
+                    return
+            yield None
+
+    async def has_live_fence(
+        self, session: AsyncSession, claim: IngestionClaim
+    ) -> bool:
+        return await session.scalar(_LIVE_FENCE, self._fence(claim)) is not None
+
+    async def complete_locked(
+        self, session: AsyncSession, claim: IngestionClaim
+    ) -> bool:
+        return await self._finish(session, claim, "SUCCEEDED", None) is not None
+
+    async def fail(
+        self, claim: IngestionClaim, failure: Failure, *, code: StrEnum | None = None
+    ) -> bool:
         if failure not in (Failure.TRANSIENT, Failure.PERMANENT):
             raise ValueError("Use recovery for an expired lease")
         async with self._locked(claim.job_id) as locked:
@@ -199,7 +237,7 @@ class PostgresIngestionJobs:
                 return False
             session, job = locked
             return job.matches(claim) and await self._fail_locked(
-                session, job, claim, failure
+                session, job, claim, failure, code=code
             )
 
     async def expired(self, after: UUID | None) -> list[UUID]:
@@ -234,7 +272,13 @@ class PostgresIngestionJobs:
             return await self._fail_locked(session, job, claim, Failure.LEASE_EXPIRED)
 
     async def _fail_locked(
-        self, session: AsyncSession, job: _Job, claim: IngestionClaim, failure: Failure
+        self,
+        session: AsyncSession,
+        job: _Job,
+        claim: IngestionClaim,
+        failure: Failure,
+        *,
+        code: StrEnum | None = None,
     ) -> bool:
         if job.version_status != "PROCESSING" or job.active_version == job.version:
             return False
@@ -243,13 +287,24 @@ class PostgresIngestionJobs:
             session,
             claim,
             "RETRY_WAIT" if retry else "FAILED",
-            failure,
+            code if code is not None else failure,
             delay=retry_delay(job.attempt) if retry else 0,
             recovering=failure == Failure.LEASE_EXPIRED,
         )
         if available is None:
             return False
-        await self._set_version(session, job, "PENDING" if retry else "FAILED", failure)
+        await session.execute(
+            text(
+                "DELETE FROM knowledge.document_chunks WHERE document_version_id = :version"
+            ),
+            {"version": job.version},
+        )
+        await self._set_version(
+            session,
+            job,
+            "PENDING" if retry else "FAILED",
+            code if code is not None else failure,
+        )
         if retry:
             await session.execute(
                 _RETRY_OUTBOX, {"job": claim.job_id, "available_at": available}
@@ -258,7 +313,7 @@ class PostgresIngestionJobs:
 
     @staticmethod
     async def _set_version(
-        session: AsyncSession, job: _Job, status: str, error: Failure | None
+        session: AsyncSession, job: _Job, status: str, error: StrEnum | None
     ) -> None:
         if (
             await session.scalar(
@@ -283,7 +338,7 @@ class PostgresIngestionJobs:
         session: AsyncSession,
         claim: IngestionClaim,
         status: str,
-        error: Failure | None,
+        error: StrEnum | None,
         *,
         delay: float = 0,
         recovering: bool = False,

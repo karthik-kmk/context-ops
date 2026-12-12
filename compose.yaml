@@ -101,6 +101,8 @@ services:
 
   ingestion-worker:
     profiles: ["worker"]
+    cpus: 2
+    mem_limit: 5g
     depends_on:
       flyway:
         condition: service_completed_successfully
@@ -108,7 +110,7 @@ services:
         condition: service_healthy
     build:
       context: ./apps/backend
-      target: runtime
+      target: ${INGESTION_IMAGE_TARGET:-runtime}
     command: ["python", "-m", "contextops.bootstrap.worker"]
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -124,8 +126,16 @@ services:
       VALKEY_HOST: valkey
       VALKEY_PORT: "6379"
       DOCUMENT_STORAGE_ROOT: /var/lib/contextops/documents
+      INGESTION_ENABLED: ${INGESTION_ENABLED:-false}
+      INGESTION_MODELS_ROOT: /models
     volumes:
       - document_data:/var/lib/contextops/documents
+      - type: bind
+        source: ${INGESTION_MODELS_HOST:-./apps/backend}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
 
   outbox-dispatcher:
     profiles: ["dispatcher"]
@@ -145,6 +155,7 @@ services:
       POSTGRES_DB: contextops
       POSTGRES_USER: contextops_dispatcher
       CONTEXTOPS_DISPATCHER_PASSWORD: ${CONTEXTOPS_DISPATCHER_PASSWORD:-}
+      INGESTION_ENABLED: ${INGESTION_ENABLED:-false}
       VALKEY_HOST: valkey
       VALKEY_PORT: "6379"
 

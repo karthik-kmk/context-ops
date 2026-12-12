@@ -309,9 +309,9 @@ Flyway connects as `contextops_migrator`, with database-level `CREATE` to own th
 
 ### Ingestion worker
 
-After provisioning the database roles, start and stop the worker explicitly from
-the repository root. Check Flyway history before starting against an existing
-database and review any pending migrations before applying them.
+The worker exits without consuming the queue while ingestion is disabled. To
+enable it, finish the [local ingestion setup](#enable-local-ingestion) below
+before running the worker and dispatcher.
 
 ```powershell
 docker compose run --rm flyway info
@@ -320,7 +320,7 @@ docker compose logs --tail 50 ingestion-worker
 docker compose stop ingestion-worker
 ```
 
-Expect the worker to start after Flyway succeeds and Valkey is healthy. It runs
+When enabled, the worker starts after Flyway succeeds and Valkey is healthy. It runs
 as the backend image's non-root user with the private document volume and
 `contextops_worker` credentials from `CONTEXTOPS_WORKER_PASSWORD`. The worker
 connects to Valkey database 1 on the Compose network with no published port.
@@ -361,9 +361,10 @@ The harness removes its own Compose containers, images and volumes.
 
 ### Ingestion delivery and outbox dispatcher
 
-TASK-05.02 gates production publication until the ingestion handler is
-registered in TASK-05.06. The opt-in service checks its PostgreSQL and Valkey
+With ingestion disabled, the service checks its PostgreSQL and Valkey
 connections, reports `ingestion_dispatch_gated`, and waits for shutdown.
+With ingestion enabled, it requires a current worker readiness signal before
+claiming outbox rows.
 To start it at final review, add a distinct `CONTEXTOPS_DISPATCHER_PASSWORD`
 to the local `.env` and rerun role provisioning before applying V019.
 Provisioning creates the dispatcher role with login disabled if the password
@@ -522,15 +523,80 @@ figures apply to the synthetic inputs and verification container.
 Construct the adapter in the worker child. Each instance runs one request
 at a time off the event loop, with a default batch size of eight and two CPU
 threads. Cancellation or a caller timeout stops waiting. An active request
-keeps its slot until the CPU work completes. Production ingestion remains
-gated until TASK-05.06.
+keeps its slot until the CPU work completes.
 
 The parser reads through the private storage port and uses the existing PDF
 signature and text preflight. The Docling child uses two CPU threads, a
 120-second wall limit, a 180-second CPU limit, 4 GiB address space, and
 16 MiB of normalized output. Each document loads the local models lazily and
 reuses them across its pages. OCR, remote services, plugins, and runtime
-downloads are disabled. TASK-05.06 owns production ingestion wiring.
+downloads are disabled.
+
+### Enable local ingestion
+
+Provision the Docling artifacts explicitly with the existing script and follow
+the tokenizer and BGE checksum steps above with `$model` set to
+`Join-Path $root 'bge'`. Set a distinct `CONTEXTOPS_DISPATCHER_PASSWORD`
+in `.env` before provisioning the database roles.
+
+```powershell
+$root = Join-Path $env:LOCALAPPDATA 'ContextOps/ingestion-models'
+./tests/integration/provision_pdf_parser_models.ps1 -Destination (Join-Path $root 'docling')
+# Follow the tokenizer and BGE provisioning steps above before continuing.
+$env:INGESTION_MODELS_HOST = $root
+$env:INGESTION_IMAGE_TARGET = 'ingestion-runtime'
+$env:INGESTION_ENABLED = 'true'
+docker compose config --quiet
+docker compose up -d --wait postgres valkey
+docker compose run --rm db-provision
+docker compose run --rm flyway info
+docker compose run --rm flyway migrate
+docker compose up -d --build backend ingestion-worker outbox-dispatcher
+docker compose logs --tail 60 ingestion-worker outbox-dispatcher
+```
+
+The worker verifies both model directories on its read-only mount before
+subscribing. The dispatcher checks a short-lived Valkey signal from a configured
+worker before claiming outbox rows. A worker that cannot start leaves jobs
+pending. Compose limits the worker to two CPUs and 5 GiB.
+
+With an authenticated session and the usual Origin and CSRF headers, upload a
+text PDF with `POST /api/v1/documents` and an `Idempotency-Key`. Expect HTTP
+202, followed by `PENDING`, `PROCESSING`, and `READY` when polling
+`GET /api/v1/documents/{id}`. A fast job can complete between polls. In a local
+admin psql session, set `\set doc '<document UUID>'` and check the active version.
+
+```sql
+SELECT d.active_version_id, v.status, v.page_count, v.chunk_count,
+       v.embedding_model_revision, j.status AS job_status
+FROM knowledge.documents d
+JOIN knowledge.document_versions v ON v.id = d.active_version_id
+JOIN infra.jobs j ON j.resource_id = v.id
+WHERE d.id = :'doc';
+
+SELECT c.position, vector_dims(c.embedding)
+FROM knowledge.document_chunks c
+JOIN knowledge.documents d ON d.active_version_id = c.document_version_id
+WHERE d.id = :'doc'
+ORDER BY c.position;
+```
+
+Expect a successful job, a READY version, and contiguous positions starting
+at zero with 384 dimensions. Submit `POST /api/v1/documents/{id}/reindex`
+and confirm the previous version stays active until the new one is READY.
+Try a signature-valid PDF that fails structural parsing and expect a safe
+terminal error. Use `POST /api/v1/documents/{id}/retry` on an eligible failure
+and check that positions remain unique. Delete a document during processing and
+confirm it never activates. Stop the services after the review.
+
+```powershell
+docker compose stop outbox-dispatcher ingestion-worker backend
+./tests/integration/verify_database_transactions.ps1 -IngestionModels $root
+```
+
+The harness creates and removes a disposable PostgreSQL and Valkey project.
+With `-IngestionModels` it mounts the approved artifacts read-only and verifies
+a real PDF upload with Docling, the pinned tokenizer, and BGE.
 
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 

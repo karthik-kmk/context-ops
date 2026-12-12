@@ -1,4 +1,5 @@
 from asyncio import Event, get_running_loop, wait_for
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from random import uniform
@@ -67,14 +68,17 @@ class Dispatcher:
                 else:
                     log.warning("ingestion_publication_fence_lost")
 
-    async def run(self, stop: Event) -> None:
+    async def run(
+        self, stop: Event, *, ready: Callable[[], Awaitable[bool]] | None = None
+    ) -> None:
         loop = get_running_loop()
         next_lost_scan = loop.time()
         while not stop.is_set():
             include_lost = loop.time() >= next_lost_scan
-            await self.dispatch_batch(stop, include_lost=include_lost)
-            if include_lost:
-                next_lost_scan = loop.time() + LOST_SCAN_SECONDS
+            if ready is None or await ready():
+                await self.dispatch_batch(stop, include_lost=include_lost)
+                if include_lost:
+                    next_lost_scan = loop.time() + LOST_SCAN_SECONDS
             try:
                 await wait_for(stop.wait(), timeout=POLL_SECONDS)
             except TimeoutError:
@@ -101,7 +105,9 @@ class IngestionJobs(Protocol):
     async def claim(self, job_id: UUID) -> IngestionClaim | None: ...
     async def heartbeat(self, claim: IngestionClaim) -> bool: ...
     async def complete(self, claim: IngestionClaim) -> bool: ...
-    async def fail(self, claim: IngestionClaim, failure: Failure) -> bool: ...
+    async def fail(
+        self, claim: IngestionClaim, failure: Failure, *, code: StrEnum | None = None
+    ) -> bool: ...
     async def expired(self, after: UUID | None) -> list[UUID]: ...
     async def recover(self, job_id: UUID) -> bool: ...
 

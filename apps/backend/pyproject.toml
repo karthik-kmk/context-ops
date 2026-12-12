@@ -48,6 +48,10 @@ select = ["E4", "E7", "E9", "F", "I"]
 python_version = "3.12"
 strict = true
 
+[[tool.mypy.overrides]]
+module = ["docling", "docling.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

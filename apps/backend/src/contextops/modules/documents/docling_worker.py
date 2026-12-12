@@ -42,17 +42,17 @@ def _deny_network(event: str, args: tuple[object, ...]) -> None:
 
 
 def _converter(artifacts_path: Path, pdf_format: Any) -> Any:
-    from docling.datamodel.accelerator_options import (  # type: ignore[import-not-found]
+    from docling.datamodel.accelerator_options import (
         AcceleratorDevice,
         AcceleratorOptions,
     )
-    from docling.datamodel.pipeline_options import (  # type: ignore[import-not-found]
+    from docling.datamodel.pipeline_options import (
         HeadingHierarchyOptions,
         PdfPipelineOptions,
         TableFormerMode,
         TableStructureOptions,
     )
-    from docling.document_converter import (  # type: ignore[import-not-found]
+    from docling.document_converter import (
         DocumentConverter,
         PdfFormatOption,
     )
@@ -93,7 +93,7 @@ def _parse(artifacts_path: Path) -> ParseExit:
     if len(source) > PDF_MAX_BYTES:
         return ParseExit.INVALID
     try:
-        from docling.datamodel.base_models import (  # type: ignore[import-not-found]
+        from docling.datamodel.base_models import (
             ConversionStatus,
             DocumentStream,
             InputFormat,

@@ -5,7 +5,8 @@ param(
     [switch]$ReviewAuth,
     [switch]$UpgradeFrom014,
     [switch]$WorkerVerification,
-    [switch]$DeliveryVerification
+    [switch]$DeliveryVerification,
+    [string]$IngestionModels
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,16 +40,48 @@ services:
       - ./tests/integration:/verification:ro
 '@
 
+if ($IngestionModels) {
+    $DeliveryVerification = $true
+    $modelPath = (Resolve-Path -LiteralPath $IngestionModels).Path.Replace('\', '/')
+    $originalService = @'
+  backend-dev:
+    volumes:
+      - ./tests/integration:/verification:ro
+    environment:
+'@
+    $modelService = @"
+  backend-dev:
+    cpus: 2
+    mem_limit: 5g
+    build:
+      target: parser-development
+    volumes:
+      - ./tests/integration:/verification:ro
+      - type: bind
+        source: '$($modelPath.Replace("'", "''"))'
+        target: /models
+        read_only: true
+    environment:
+      CONTEXTOPS_INGESTION_TEST_MODELS: /models
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+"@
+    $override = $override.Replace($originalService, $modelService)
+}
+
 if ($DeliveryVerification) { $WorkerVerification = $true }
 
 if ($WorkerVerification) {
     $override += @'
 
   ingestion-worker:
+    build:
+      target: runtime
     volumes:
       - ./tests/integration:/verification:ro
     environment:
       LOG_LEVEL: INFO
+      INGESTION_ENABLED: "false"
 '@
 }
 
@@ -58,6 +91,16 @@ if ($DeliveryVerification) {
   outbox-dispatcher:
     environment:
       LOG_LEVEL: INFO
+      INGESTION_ENABLED: "false"
+'@
+}
+
+if ($IngestionModels) {
+    $override += @'
+
+networks:
+  default:
+    internal: true
 '@
 }
 
@@ -186,7 +229,7 @@ try {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check
     }
     if ($DeliveryVerification) {
-        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_DELIVERY_INTEGRATION=1 backend-dev pytest tests/integration/test_ingestion_delivery.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_DELIVERY_INTEGRATION=1 backend-dev pytest --durations=8 tests/integration/test_ingestion_delivery.py tests/integration/test_ingestion_activation.py
     }
     Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
     if ($WorkerVerification) {
@@ -194,18 +237,9 @@ try {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check . /verification/verify_worker.py
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check
-        Invoke-TransactionCompose up -d --build --wait --wait-timeout 60 ingestion-worker
-        $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        do {
-            $workerLog = (Invoke-TransactionCompose logs --no-color ingestion-worker) -join "`n"
-            if ($workerLog -match ' ready\.') { break }
-            Start-Sleep -Milliseconds 250
-        } while ([DateTime]::UtcNow -lt $deadline)
-        if ($workerLog -notmatch ' ready\.') { throw "Ingestion worker did not become ready.`n$workerLog" }
-        if ($workerLog -match 'verification_probe' -or $workerLog -notmatch 'key=ingestion') {
-            throw 'Unexpected production worker task registration or queue subscription.'
-        }
-        Invoke-TransactionCompose stop ingestion-worker
+        Invoke-TransactionCompose build ingestion-worker
+        $workerLog = (Invoke-TransactionCompose run --rm --no-deps -e INGESTION_ENABLED=false ingestion-worker) -join "`n"
+        if ($workerLog -notmatch 'ingestion_worker_gated') { throw "Ingestion worker did not stay gated.`n$workerLog" }
         Invoke-TransactionCompose run --rm --no-deps ingestion-worker python /verification/verify_worker.py
         if ($DeliveryVerification) {
             $snapshotSql = @'

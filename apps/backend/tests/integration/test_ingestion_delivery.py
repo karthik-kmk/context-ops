@@ -137,6 +137,10 @@ def seed(inspector):
                 (job.document,),
             )
             inspector.execute(
+                "DELETE FROM knowledge.document_chunks WHERE document_id = %s",
+                (job.document,),
+            )
+            inspector.execute(
                 "DELETE FROM knowledge.document_versions WHERE document_id = %s",
                 (job.document,),
             )

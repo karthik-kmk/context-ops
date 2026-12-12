@@ -103,6 +103,8 @@ class Settings(ServiceSettings):
 
 
 class WorkerSettings(ServiceSettings):
+    ingestion_enabled: bool = False
+    ingestion_models_root: Path | None = None
     postgres_user: Literal["contextops_worker"] = "contextops_worker"
     postgres_password: SecretStr = Field(
         repr=False, min_length=1, validation_alias="CONTEXTOPS_WORKER_PASSWORD"
@@ -114,6 +116,7 @@ class WorkerSettings(ServiceSettings):
 
 
 class DispatcherSettings(ServiceSettings):
+    ingestion_enabled: bool = False
     postgres_user: Literal["contextops_dispatcher"] = "contextops_dispatcher"
     postgres_password: SecretStr = Field(
         repr=False, min_length=1, validation_alias="CONTEXTOPS_DISPATCHER_PASSWORD"

@@ -16,6 +16,7 @@ class PdfErrorCode(StrEnum):
     ENCRYPTED = "PDF_ENCRYPTED"
     PAGE_LIMIT = "PDF_PAGE_LIMIT_EXCEEDED"
     NO_TEXT = "NO_EXTRACTABLE_TEXT"
+    SOURCE_MISMATCH = "DOCUMENT_SOURCE_MISMATCH"
 
 
 class PdfValidationError(ValueError):

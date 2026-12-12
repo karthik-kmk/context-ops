@@ -6,14 +6,23 @@ from uuid import UUID
 import structlog
 from celery import Celery  # type: ignore[import-untyped]
 from kombu.exceptions import OperationalError
+from redis.exceptions import RedisError
 from sqlalchemy import text
 
+from contextops.bootstrap.ingestion import (
+    INGESTION_TASK,
+    READINESS_KEY,
+    readiness_client,
+)
 from contextops.bootstrap.worker import INGESTION_QUEUE, JobReference, create_celery_app
 from contextops.shared.config import DispatcherSettings
-from contextops.shared.database import create_database_engine
-from contextops.shared.jobs.application import PublishFailed
-
-INGESTION_TASK = "contextops.ingestion.execute"
+from contextops.shared.database import (
+    UnitOfWork,
+    create_database_engine,
+    create_session_factory,
+)
+from contextops.shared.jobs.application import Dispatcher, PublishFailed
+from contextops.shared.jobs.outbox_postgres import PostgresOutbox
 
 
 class CeleryPublisher:
@@ -60,6 +69,7 @@ async def run(settings: DispatcherSettings) -> None:
         loop.add_signal_handler(signum, stop.set)
     app = create_celery_app(settings)
     engine = create_database_engine(settings)
+    broker = readiness_client(settings)
     log = structlog.get_logger(__name__)
     try:
         async with engine.connect() as connection:
@@ -69,11 +79,22 @@ async def run(settings: DispatcherSettings) -> None:
             ):
                 raise RuntimeError("Unexpected dispatcher database role")
         await asyncio.to_thread(check_broker, app)
-        # TASK-05.06 will wire Dispatcher.run once it registers the real handler.
-        log.info("ingestion_dispatch_gated")
-        await stop.wait()
+        if not settings.ingestion_enabled:
+            log.info("ingestion_dispatch_gated")
+            await stop.wait()
+            return
+
+        async def ready() -> bool:
+            try:
+                return bool(await broker.exists(READINESS_KEY))
+            except RedisError:
+                return False
+
+        outbox = PostgresOutbox(UnitOfWork(create_session_factory(engine)))
+        await Dispatcher(outbox, CeleryPublisher(app)).run(stop, ready=ready)
     finally:
         app.close()
+        await broker.aclose()
         await engine.dispose()
         for signum in (signal.SIGINT, signal.SIGTERM):
             loop.remove_signal_handler(signum)

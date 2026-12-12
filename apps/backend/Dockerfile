@@ -29,6 +29,15 @@ USER contextops
 FROM build AS runtime-build
 RUN uv sync --locked --no-dev --no-editable
 
+FROM build AS ingestion-build
+RUN UV_HTTP_TIMEOUT=120 UV_CONCURRENT_DOWNLOADS=4 uv sync --locked --no-dev --no-editable --extra ingestion-parser
+
+FROM base AS ingestion-runtime
+COPY --from=ingestion-build /app/.venv /app/.venv
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+RUN install -d -o contextops -g contextops -m 0700 /var/lib/contextops/documents
+USER contextops
+
 FROM base AS runtime
 COPY --from=runtime-build /app/.venv /app/.venv
 RUN install -d -o contextops -g contextops -m 0700 /var/lib/contextops/documents

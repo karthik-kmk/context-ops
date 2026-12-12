@@ -15,11 +15,13 @@ from .application import (
     RetrievalDatabaseUnavailable,
 )
 from .domain import (
+    MAX_CANDIDATE_LIMIT,
     ChunkEvidence,
     EvidenceCandidate,
     KeywordCandidate,
     RetrievalQuery,
 )
+from .evidence import AdjacentChunk, EvidenceIntegrityError
 
 _METADATA = """
     c.id AS chunk_id, d.id AS document_id, v.id AS version_id,
@@ -67,6 +69,16 @@ _CURRENT_EVIDENCE = text(f"""
     {_JOIN}
     {_SCOPE}
       AND c.id = ANY(CAST(:chunks AS uuid[]))
+""")
+_NEIGHBORS = text(f"""
+    SELECT a.id AS anchor_id, {_METADATA}
+    {_JOIN}
+    JOIN knowledge.document_chunks AS a
+      ON (a.tenant_id, a.document_id, a.document_version_id) =
+         (c.tenant_id, c.document_id, c.document_version_id)
+     AND c.position IN (a.position - 1, a.position + 1)
+    {_SCOPE}
+      AND a.id = ANY(CAST(:anchors AS uuid[]))
 """)
 _TRANSIENT_SQLSTATES = {
     "40001",
@@ -212,17 +224,32 @@ class PostgresEvidenceRevalidator:
             params,
             "Evidence revalidation failed",
         )
-        return {
-            row.chunk_id: ChunkEvidence(
-                chunk_id=row.chunk_id,
-                document_id=row.document_id,
-                version_id=row.version_id,
-                document_name=row.document_name,
-                content=row.content,
-                section_heading=row.section_heading,
-                section_path=tuple(row.section_path),
-                page_references=tuple(row.page_references),
-                position=row.position,
-            )
-            for row in rows
-        }
+        return {row.chunk_id: _chunk(row) for row in rows}
+
+    async def neighbors(
+        self,
+        query: RetrievalQuery,
+        context: AuthorizationContext,
+        anchor_ids: tuple[UUID, ...],
+    ) -> tuple[AdjacentChunk, ...]:
+        if len(anchor_ids) > MAX_CANDIDATE_LIMIT:
+            raise EvidenceIntegrityError("Too many neighbor anchors")
+        params = {**_scope_params(query, context), "anchors": list(anchor_ids)}
+        rows = await _search_rows(
+            self._uow, context, _NEIGHBORS, params, "Evidence neighbor read failed"
+        )
+        return tuple(AdjacentChunk(row.anchor_id, _chunk(row)) for row in rows)
+
+
+def _chunk(row: Row[Any]) -> ChunkEvidence:
+    return ChunkEvidence(
+        chunk_id=row.chunk_id,
+        document_id=row.document_id,
+        version_id=row.version_id,
+        document_name=row.document_name,
+        content=row.content,
+        section_heading=row.section_heading,
+        section_path=tuple(row.section_path),
+        page_references=tuple(row.page_references),
+        position=row.position,
+    )

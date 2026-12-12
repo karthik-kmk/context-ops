@@ -703,6 +703,33 @@ inside the overall retrieval deadline. A cold request can fall back to RRF while
 loading finishes in the occupied slot. Authorization is rechecked after
 scoring or fallback, and integrity failures propagate.
 
+### Verify bounded evidence assembly
+
+With the approved BGE tokenizer provisioned at `$root/bge/tokenizer.json`, run
+the disposable verification from the repository root:
+
+```powershell
+./tests/integration/verify_database_transactions.ps1 -EvidenceModels $root
+```
+
+Expect the strongest anchor first, with a preference for a distinct known
+section within one rank. The default selects up to five anchors and fills up
+to eight total chunks with authorized adjacent positions from the same active,
+READY version. Anchor evidence appears before neighbors. Neighbors have their
+own stable citation labels and carry their anchor's ID.
+
+The default budget is 4,000 estimated BGE tokens, including special tokens
+and the exact serialized evidence labels and metadata. Whole chunks that do
+not fit are skipped. An empty result uses an empty serialized payload. BGE
+counts are provisional because the future generation tokenizer may differ.
+The current database has no exact source offsets, so overlapping text is
+preserved unless a trusted projection supplies a fully covered source span.
+
+Expect stale chunks and dependent neighbors to be excluded during final
+revalidation, unknown page references to remain empty, and every returned
+chunk to have a unique citation label. The assembler has a configurable
+five-second deadline and runs tokenizer work outside database transactions.
+
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 
 After provisioning and migrating, connect to `127.0.0.1:5433` in DBeaver as `contextops_admin` on database `contextops` and run the following queries.

@@ -43,6 +43,22 @@ class RetrievalQuery:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceSpan:
+    """Exact offsets in a single coordinate space for an immutable source version."""
+
+    start: int
+    end: int
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.start) is not int
+            or type(self.end) is not int
+            or not 0 <= self.start < self.end
+        ):
+            raise ValueError("Invalid evidence source span")
+
+
+@dataclass(frozen=True, slots=True)
 class ChunkEvidence:
     chunk_id: UUID
     document_id: UUID
@@ -53,6 +69,7 @@ class ChunkEvidence:
     section_path: tuple[str, ...]
     page_references: tuple[int, ...]
     position: int
+    source_span: SourceSpan | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)

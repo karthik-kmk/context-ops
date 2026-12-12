@@ -625,6 +625,20 @@ forking. Supply the explicitly provisioned, read-only model directory and set
 files and runs inference off the event loop in a single inference slot. This
 task exposes an internal use case, with no HTTP or Swagger operation.
 
+### Verify authorized keyword retrieval
+
+From the repository root, run the disposable PostgreSQL harness:
+
+```powershell
+./tests/integration/verify_database_transactions.ps1 -KeywordVerification
+```
+
+Expect the phrase `"forklift inspection"` to match adjacent words with English
+stemming. A heading match ranks ahead of an equal body match, and ties resolve
+by chunk ID. Stop-word and punctuation-only queries return no evidence.
+Only accessible active READY versions appear in results. The harness prints
+the restricted-role query plan and measured latency for a 5,000-chunk fixture.
+
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 
 After provisioning and migrating, connect to `127.0.0.1:5433` in DBeaver as `contextops_admin` on database `contextops` and run the following queries.

@@ -14,7 +14,7 @@ class InvalidQuery(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class VectorQuery:
+class RetrievalQuery:
     text: str
     visibility: Visibility | None = None
     document_ids: tuple[UUID, ...] = ()
@@ -42,7 +42,7 @@ class VectorQuery:
 
 
 @dataclass(frozen=True, slots=True)
-class EvidenceCandidate:
+class EvidenceMetadata:
     chunk_id: UUID
     document_id: UUID
     version_id: UUID
@@ -53,4 +53,23 @@ class EvidenceCandidate:
     page_references: tuple[int, ...]
     position: int
     rank: int
+
+
+@dataclass(frozen=True, slots=True)
+class VectorQuery(RetrievalQuery):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class KeywordQuery(RetrievalQuery):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceCandidate(EvidenceMetadata):
     cosine_similarity: float
+
+
+@dataclass(frozen=True, slots=True)
+class KeywordCandidate(EvidenceMetadata):
+    keyword_score: float

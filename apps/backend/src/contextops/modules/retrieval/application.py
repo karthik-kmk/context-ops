@@ -10,7 +10,7 @@ from contextops.shared.embedding import (
     EmbeddingVector,
 )
 
-from .domain import EvidenceCandidate, VectorQuery
+from .domain import EvidenceCandidate, KeywordCandidate, KeywordQuery, VectorQuery
 
 VECTOR_DIMENSIONS = 384
 
@@ -31,6 +31,24 @@ class VectorRepository(Protocol):
         vector: EmbeddingVector,
         model: EmbeddingModel,
     ) -> tuple[EvidenceCandidate, ...]: ...
+
+
+class KeywordRepository(Protocol):
+    async def search(
+        self, query: KeywordQuery, context: AuthorizationContext
+    ) -> tuple[KeywordCandidate, ...]: ...
+
+
+class RetrieveKeywordEvidence:
+    def __init__(self, repository: KeywordRepository) -> None:
+        self._repository = repository
+
+    async def execute(
+        self, query: KeywordQuery, context: AuthorizationContext
+    ) -> tuple[KeywordCandidate, ...]:
+        if not isinstance(context, AuthorizationContext):
+            raise RetrievalAccessDenied("A verified caller context is required")
+        return await self._repository.search(query, context)
 
 
 class RetrieveVectorEvidence:

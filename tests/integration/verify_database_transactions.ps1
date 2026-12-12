@@ -7,7 +7,8 @@ param(
     [switch]$WorkerVerification,
     [switch]$DeliveryVerification,
     [string]$IngestionModels,
-    [string]$RetrievalModels
+    [string]$RetrievalModels,
+    [switch]$KeywordVerification
 )
 
 $ErrorActionPreference = 'Stop'
@@ -187,7 +188,7 @@ try {
         return
     }
     if (-not $SecurityOnly) {
-        if ($WorkerVerification -or $RetrievalModels) {
+        if ($WorkerVerification -or $RetrievalModels -or $KeywordVerification) {
             Invoke-TransactionCompose --profile dev build backend-dev
         } else {
             Invoke-TransactionCompose --profile dev build backend-dev backend
@@ -236,8 +237,11 @@ try {
     if ($RetrievalModels) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_RETRIEVAL_MODEL_DIR=/models/bge backend-dev pytest -s tests/integration/test_vector_retrieval_pg.py
     }
+    if ($KeywordVerification) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev pytest -s tests/integration/test_keyword_retrieval_pg.py tests/unit/test_keyword_retrieval.py
+    }
     Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
-    if ($RetrievalModels -and -not $WorkerVerification) {
+    if (($RetrievalModels -or $KeywordVerification) -and -not $WorkerVerification) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check .
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check .
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src

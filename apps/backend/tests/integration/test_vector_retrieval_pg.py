@@ -82,7 +82,14 @@ def corpus(inspector):
             )
         return document_id, tenant, key
 
-    def chunk(edition, vector=NEAREST, *, position=0, content="Synthetic evidence"):
+    def chunk(
+        edition,
+        vector=NEAREST,
+        *,
+        position=0,
+        content="Synthetic evidence",
+        heading="Section",
+    ):
         key = uuid4()
         inspector.execute(
             """
@@ -90,10 +97,10 @@ def corpus(inspector):
               (id, document_id, tenant_id, document_version_id, position, content,
                section_path, section_heading, page_references, token_count,
                embedding_input_token_count, content_hash, embedding)
-            VALUES (%s, %s, %s, %s, %s, %s, ARRAY['Section'], 'Section', ARRAY[2],
+            VALUES (%s, %s, %s, %s, %s, %s, ARRAY['Section'], %s, ARRAY[2],
                     3, 5, %s, public.array_to_vector(CAST(%s AS real[]), 384, false))
             """,
-            (key, *edition, position, content, bytes(32), list(vector)),
+            (key, *edition, position, content, heading, bytes(32), list(vector)),
         )
         return key
 

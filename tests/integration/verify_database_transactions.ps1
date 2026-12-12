@@ -6,7 +6,8 @@ param(
     [switch]$UpgradeFrom014,
     [switch]$WorkerVerification,
     [switch]$DeliveryVerification,
-    [string]$IngestionModels
+    [string]$IngestionModels,
+    [string]$RetrievalModels
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,9 +41,10 @@ services:
       - ./tests/integration:/verification:ro
 '@
 
-if ($IngestionModels) {
-    $DeliveryVerification = $true
-    $modelPath = (Resolve-Path -LiteralPath $IngestionModels).Path.Replace('\', '/')
+if ($IngestionModels) { $DeliveryVerification = $true }
+if ($IngestionModels -or $RetrievalModels) {
+    $modelRoot = if ($IngestionModels) { $IngestionModels } else { $RetrievalModels }
+    $modelPath = (Resolve-Path -LiteralPath $modelRoot).Path.Replace('\', '/')
     $originalService = @'
   backend-dev:
     volumes:
@@ -95,7 +97,7 @@ if ($DeliveryVerification) {
 '@
 }
 
-if ($IngestionModels) {
+if ($IngestionModels -or $RetrievalModels) {
     $override += @'
 
 networks:
@@ -185,7 +187,7 @@ try {
         return
     }
     if (-not $SecurityOnly) {
-        if ($WorkerVerification) {
+        if ($WorkerVerification -or $RetrievalModels) {
             Invoke-TransactionCompose --profile dev build backend-dev
         } else {
             Invoke-TransactionCompose --profile dev build backend-dev backend
@@ -231,7 +233,17 @@ try {
     if ($DeliveryVerification) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_DELIVERY_INTEGRATION=1 backend-dev pytest --durations=8 tests/integration/test_ingestion_delivery.py tests/integration/test_ingestion_activation.py
     }
+    if ($RetrievalModels) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_RETRIEVAL_MODEL_DIR=/models/bge backend-dev pytest -s tests/integration/test_vector_retrieval_pg.py
+    }
     Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
+    if ($RetrievalModels -and -not $WorkerVerification) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check .
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check .
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev uv lock --check --offline
+        return
+    }
     if ($WorkerVerification) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check . /verification/verify_worker.py
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check . /verification/verify_worker.py

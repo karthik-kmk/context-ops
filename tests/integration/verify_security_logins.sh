@@ -24,7 +24,7 @@ BEGIN
         RAISE EXCEPTION 'Unexpected schema ownership';
     END IF;
     IF (SELECT count(*) FROM pg_policies
-        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 92 THEN
+        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 95 THEN
         RAISE EXCEPTION 'Unexpected application policy count';
     END IF;
     IF (SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
@@ -35,12 +35,24 @@ BEGIN
     END IF;
     IF EXISTS (
         SELECT 1 FROM pg_roles AS r
-        WHERE r.rolname IN ('contextops_app', 'contextops_worker', 'contextops_maintenance')
+        WHERE r.rolname IN ('contextops_app', 'contextops_worker', 'contextops_maintenance', 'contextops_dispatcher')
           AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
                OR pg_has_role(r.rolname, 'contextops_migrator', 'SET')
                OR pg_has_role(r.rolname, 'contextops_admin', 'SET')
                OR has_database_privilege(r.rolname, current_database(), 'CREATE'))
     ) THEN RAISE EXCEPTION 'A runtime role has elevated privileges'; END IF;
+    IF (SELECT count(*) FROM pg_policies
+        WHERE schemaname = 'infra' AND roles = ARRAY['contextops_dispatcher']::name[]
+          AND (tablename, policyname, cmd) IN (
+              ('jobs', 'jobs_ingestion_dispatcher_read', 'SELECT'),
+              ('jobs', 'jobs_ingestion_dispatcher_queue', 'UPDATE'),
+              ('outbox_events', 'outbox_ingestion_dispatcher', 'ALL')
+          )) <> 3
+       OR has_schema_privilege('contextops_dispatcher', 'knowledge', 'USAGE')
+       OR has_column_privilege('contextops_dispatcher', 'infra.jobs', 'resource_id', 'SELECT')
+       OR has_column_privilege('contextops_dispatcher', 'infra.jobs', 'claim_token', 'UPDATE')
+       OR NOT has_column_privilege('contextops_dispatcher', 'infra.outbox_events', 'published_at', 'UPDATE')
+    THEN RAISE EXCEPTION 'Unexpected ingestion dispatcher policies or privileges'; END IF;
     IF EXISTS (
         SELECT 1 FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
         CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) AS acl

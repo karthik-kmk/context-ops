@@ -551,6 +551,7 @@ docker compose up -d --wait postgres valkey
 docker compose run --rm db-provision
 docker compose run --rm flyway info
 docker compose run --rm flyway migrate
+docker compose run --rm flyway validate
 docker compose up -d --build backend ingestion-worker outbox-dispatcher
 docker compose logs --tail 60 ingestion-worker outbox-dispatcher
 ```
@@ -560,8 +561,10 @@ subscribing. The dispatcher checks a short-lived Valkey signal from a configured
 worker before claiming outbox rows. A worker that cannot start leaves jobs
 pending. Compose limits the worker to two CPUs and 5 GiB.
 
-With an authenticated session and the usual Origin and CSRF headers, upload a
-text PDF with `POST /api/v1/documents` and an `Idempotency-Key`. Expect HTTP
+Open the Knowledge UI or [Swagger UI](http://127.0.0.1:8000/docs) with an
+authenticated session. In Swagger, use the same API origin, fetch a fresh
+CSRF token after login, and submit `POST /api/v1/documents` with a text PDF,
+`visibility=PRIVATE`, and a fresh `Idempotency-Key`. Expect HTTP
 202, followed by `PENDING`, `PROCESSING`, and `READY` when polling
 `GET /api/v1/documents/{id}`. A fast job can complete between polls. In a local
 admin psql session, set `\set doc '<document UUID>'` and check the active version.
@@ -586,8 +589,10 @@ at zero with 384 dimensions. Submit `POST /api/v1/documents/{id}/reindex`
 and confirm the previous version stays active until the new one is READY.
 Try a signature-valid PDF that fails structural parsing and expect a safe
 terminal error. Use `POST /api/v1/documents/{id}/retry` on an eligible failure
-and check that positions remain unique. Delete a document during processing and
-confirm it never activates. Stop the services after the review.
+and check that positions remain unique. While the private document exists, sign
+in as a different employee and expect its detail and download to return HTTP
+404. As the owner, delete a document during processing and confirm it
+disappears immediately and never activates. Stop the services after the review.
 
 ```powershell
 docker compose stop outbox-dispatcher ingestion-worker backend
@@ -597,6 +602,28 @@ docker compose stop outbox-dispatcher ingestion-worker backend
 The harness creates and removes a disposable PostgreSQL and Valkey project.
 With `-IngestionModels` it mounts the approved artifacts read-only and verifies
 a real PDF upload with Docling, the pinned tokenizer, and BGE.
+
+### Verify authorized vector retrieval
+
+Reuse the pinned BGE files provisioned above under `$root/bge`. From the
+repository root, run the disposable PostgreSQL harness:
+
+```powershell
+./tests/integration/verify_database_transactions.ps1 -RetrievalModels $root
+```
+
+The offline smoke should rank forklift inspection evidence ahead of astronomy
+evidence. The authorization fixtures should return only the caller's eligible
+company and private evidence, ordered by cosine similarity with chunk ID as
+the tie-breaker. The harness reports cold model load, first query total, warm
+query embedding, and scoped SQL time separately. Scores are ranking signals.
+
+For future API wiring, construct one `BgeEmbedding` per serving process after
+forking. Supply the explicitly provisioned, read-only model directory and set
+`HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`. Await one synthetic
+`embed_query` during startup if warm-up is desired. The adapter checks the
+files and runs inference off the event loop in a single inference slot. This
+task exposes an internal use case, with no HTTP or Swagger operation.
 
 The packaged pgvector extension requires a superuser. The bootstrap command installs it idempotently in `public` and grants the migrator schema usage to resolve `public.vector`. V001 verifies that placement and creates the application schemas. V002–V006 create the identity, knowledge, agent, integrations, and actions tables. Rerun provisioning before V003 on a database already at V002. Expect validation to succeed and the second migrate to report the schema is up to date. Readiness should return HTTP 200 with both dependencies up when the backend and Valkey are running.
 

@@ -341,6 +341,44 @@ def test_retry_and_missing_download(
         )
 
 
+def test_delete_racing_retry_leaves_no_eligible_job(
+    tmp_path: Path, inspector: psycopg.Connection
+) -> None:
+    owner = seed_user()
+    with client_for(tmp_path, "198.51.100.98") as client:
+        login(client, owner.email)
+        headers = csrf_headers(client)
+        uploaded = upload(client, headers)
+        assert uploaded.status_code == 202
+        url, version = (
+            uploaded.headers["location"],
+            uploaded.json()["latest_version_id"],
+        )
+        with inspector.transaction():
+            inspector.execute(
+                "UPDATE knowledge.document_versions SET status='FAILED' WHERE id=%s",
+                (version,),
+            )
+            inspector.execute(
+                "UPDATE infra.jobs SET status='FAILED' WHERE resource_id=%s", (version,)
+            )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            retry = pool.submit(
+                client.post,
+                url + "/retry",
+                headers={**headers, "Idempotency-Key": uuid4().hex},
+            )
+            delete = pool.submit(client.delete, url, headers=headers)
+            assert delete.result().status_code == 204
+            assert retry.result().status_code in (202, 404)
+        assert client.get(url).status_code == 404
+        assert inspector.execute(
+            "SELECT count(*) FROM infra.jobs WHERE resource_id=%s "
+            "AND status IN ('PENDING', 'QUEUED', 'RUNNING', 'RETRY_WAIT')",
+            (version,),
+        ).fetchone() == (0,)
+
+
 def test_reindex_rollback_removes_only_new_copy(
     tmp_path: Path, inspector: psycopg.Connection
 ) -> None:

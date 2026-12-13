@@ -16,6 +16,7 @@ param(
     [switch]$AnswerEvaluation,
     [switch]$RealOllama,
     [string]$RetrievalImage,
+    [switch]$ChatVerification,
     [switch]$KeywordVerification
 )
 
@@ -227,6 +228,13 @@ try {
     }
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info
+    if ($ChatVerification) {
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
+        Invoke-TransactionCompose --profile dev build backend-dev
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest -q tests/unit/test_chat.py tests/integration/test_chat_pg.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src/contextops/modules/agent
+        return
+    }
     if ($ReviewBootstrap -or $ReviewAuth) {
         Invoke-TransactionCompose --profile dev build backend-dev
         if ($ReviewAuth) {

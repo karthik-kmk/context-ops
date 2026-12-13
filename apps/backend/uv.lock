@@ -308,6 +308,7 @@ dependencies = [
     { name = "argon2-cffi" },
     { name = "celery", extra = ["redis"] },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "kombu" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
@@ -330,7 +331,6 @@ ingestion-parser = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
@@ -344,6 +344,7 @@ requires-dist = [
     { name = "docling-slim", extras = ["convert-core", "format-pdf", "models-local"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'ingestion-parser'", specifier = "==2.157.0" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "kombu", specifier = "==5.7.0" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "opencv-python-headless", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'ingestion-parser'", specifier = "==4.14.0.94" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3,<4" },
     { name = "pydantic", specifier = ">=2.10,<3" },
@@ -361,7 +362,6 @@ provides-extras = ["ingestion-parser"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "mypy", specifier = ">=1.15,<3" },
     { name = "pytest", specifier = ">=8.3,<10" },
     { name = "ruff", specifier = ">=0.11,<1" },

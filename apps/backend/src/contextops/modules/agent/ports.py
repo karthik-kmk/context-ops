@@ -1,6 +1,8 @@
 from typing import Protocol
 from uuid import UUID
 
+from contextops.modules.retrieval.prompt import History
+
 from .domain import DEFAULT_TITLE, AnswerStatus, Conversation, Message, Mode, Page
 
 
@@ -19,6 +21,10 @@ class ConversationRepository(Protocol):
 
 
 class MessageRepository(Protocol):
+    async def question_context(
+        self, conversation_id: UUID, message_id: UUID
+    ) -> tuple[str, History]: ...
+
     async def history(
         self, conversation_id: UUID, *, limit: int = 50, cursor: str | None = None
     ) -> Page[Message]: ...

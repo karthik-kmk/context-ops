@@ -21,6 +21,7 @@ from .prompt import (
     ABSTENTION,
     AnswerDraft,
     AnswerStatus,
+    History,
     KnowledgePrompt,
     NoEvidence,
     PromptBuilder,
@@ -138,20 +139,29 @@ class AnswerQuestion:
         self._timeout = timeout
 
     async def execute(
-        self, query: HybridQuery, context: AuthorizationContext, *, top_k: int = 8
+        self,
+        query: HybridQuery,
+        context: AuthorizationContext,
+        *,
+        top_k: int = 8,
+        original_question: str | None = None,
+        history: History = (),
     ) -> KnowledgeAnswer:
         if not isinstance(context, AuthorizationContext):
             raise RetrievalAccessDenied("Verified caller required")
         try:
             async with asyncio.timeout(self._timeout):
-                self._builder.encode_question(query.text)
+                question = (
+                    query.text if original_question is None else original_question
+                )
+                self._builder.encode_question(question)
                 result = await self._search.execute(query, context, top_k=top_k)
-                prompt = self._builder.build(query.text, result)
+                prompt = self._builder.build(question, result, history=history)
                 if isinstance(prompt, NoEvidence):
                     return _abstain(result)
                 for attempt in range(2):
                     if attempt:
-                        repair = self._builder.repair(query.text, prompt)
+                        repair = self._builder.repair(question, prompt)
                         if (
                             isinstance(repair, NoEvidence)
                             or repair.evidence != prompt.evidence

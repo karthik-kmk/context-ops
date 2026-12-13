@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -10,14 +11,18 @@ from test_vector_retrieval_pg import anyio_backend as anyio_backend
 from test_vector_retrieval_pg import corpus as corpus
 from test_vector_retrieval_pg import inspector as inspector
 
+from contextops.modules.agent.conversation import ConversationalAnswer, QueryResolver
 from contextops.modules.agent.domain import Citation, Source
 from contextops.modules.agent.postgres import PostgresChatRepository
+from contextops.modules.retrieval.prompt import HistoryTurn, PromptBuilder
 from contextops.shared.config import WorkerSettings
 from contextops.shared.database import (
     UnitOfWork,
     create_database_engine,
     create_session_factory,
 )
+from contextops.shared.llm.exceptions import LLMTimeout
+from contextops.shared.llm.schemas import LLMResponse
 
 pytestmark = [database_mark, pytest.mark.anyio]
 
@@ -153,9 +158,83 @@ async def test_worker_finalization_and_source_loss(corpus, inspector):
                     (edition[0],),
                 )
                 assert not (await repo.history(chat.id)).items[-1].citations
+                follow = await repo.append_user(chat.id, "What about it?", uuid4())
+                for status in ("QUEUED", "FAILED", "CANCELLED", "COMPLETED"):
+                    inspector.execute(
+                        "UPDATE agent.executions SET status=%s WHERE id=%s",
+                        (status, execution),
+                    )
+                    _, turns = await repo.question_context(chat.id, follow.id)
+                    assert turns == (
+                        HistoryTurn(
+                            "Question",
+                            answer.content if status == "COMPLETED" else None,
+                        ),
+                    )
         finally:
             await engine.dispose()
             inspector.execute(
                 "DELETE FROM agent.message_citations WHERE message_id IN (SELECT id FROM agent.messages WHERE conversation_id=%s)",
                 (chat.id,),
             )
+
+
+async def test_context_scope_order_and_connection_release():
+    async with database(pool_size=1) as uow:
+        async with uow.authenticated(EMPLOYEE_A) as session:
+            repo = repository(session)
+            chat = await repo.create("KNOWLEDGE")
+            other = await repo.create("KNOWLEDGE")
+            await repo.append_user(other.id, "Other conversation", uuid4())
+            for i in range(7):
+                await repo.append_user(chat.id, f"Policy {i}", uuid4())
+            current = await repo.append_user(chat.id, "Does it apply?", uuid4())
+            await repo.append_user(chat.id, "Later", uuid4())
+            assert await repo.question_context(chat.id, current.id) == (
+                current.content,
+                tuple(HistoryTurn(f"Policy {i}", None) for i in range(2, 7)),
+            )
+            with pytest.raises(LookupError):
+                await repo.question_context(other.id, current.id)
+
+        async def generate(request):
+            async with uow.authenticated(EMPLOYEE_A) as session:
+                assert await session.scalar(text("SELECT 1")) == 1
+            return LLMResponse(text='{"topic":"Policy 6"}')
+
+        provider = Mock(generate=AsyncMock(side_effect=generate))
+        resolver = QueryResolver(
+            provider, Mock(validate_tokens=AsyncMock()), PromptBuilder()
+        )
+        answer = Mock(execute=AsyncMock())
+        case = ConversationalAnswer(uow, b"fixture", resolver, answer)
+        for owner in (EMPLOYEE_B, ADMIN, ADMIN_OTHER_TENANT, INACTIVE):
+            with pytest.raises(PermissionError if owner == INACTIVE else LookupError):
+                await case.execute(owner, chat.id, current.id)
+        provider.generate.assert_not_called()
+        await asyncio.wait_for(case.execute(EMPLOYEE_A, chat.id, current.id), 3)
+        call = answer.execute.await_args
+        assert call.args[0].text == "Policy 6 Does it apply?"
+        assert (
+            call.args[1] == EMPLOYEE_A
+            and call.kwargs["original_question"] == current.content
+        )
+
+        async def slow(request):
+            await asyncio.sleep(10)
+
+        provider.generate.side_effect = slow
+        with pytest.raises(LLMTimeout):
+            await case.execute(
+                EMPLOYEE_A,
+                chat.id,
+                current.id,
+                deadline=asyncio.get_running_loop().time() + 0.2,
+            )
+        answer.execute.assert_awaited_once()
+        async with uow.authenticated(EMPLOYEE_A) as session:
+            assert await session.scalar(
+                text("SELECT agent.soft_delete_conversation(:id)"), {"id": chat.id}
+            )
+            with pytest.raises(LookupError):
+                await repository(session).question_context(chat.id, current.id)

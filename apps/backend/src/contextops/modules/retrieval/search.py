@@ -41,11 +41,14 @@ class KnowledgeSearch:
         if self._reranker_enabled and self._tokenizer.count(query) > 508:
             raise InvalidQuery("Query exceeds the reranker token limit")
 
+    async def validate_tokens(self, query: str) -> None:
+        await asyncio.to_thread(self._validate_tokens, query)
+
     async def execute(
         self, query: HybridQuery, context: AuthorizationContext, *, top_k: int
     ) -> EvidenceResult:
         limits = EvidenceLimits(anchors=min(top_k, max(5, top_k - 3)), chunks=top_k)
-        await asyncio.to_thread(self._validate_tokens, query.text)
+        await self.validate_tokens(query.text)
         ranked = await self._retrieve.execute(query, context)
         return await AssembleEvidence(
             self._neighbors, self._revalidator, self._tokenizer, limits

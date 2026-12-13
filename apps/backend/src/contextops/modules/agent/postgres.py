@@ -9,6 +9,8 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from contextops.modules.retrieval.prompt import History, HistoryTurn
+
 from .cursor import Cursor
 from .domain import (
     DEFAULT_TITLE,
@@ -222,6 +224,46 @@ class PostgresChatRepository:
         if row is None:
             raise LookupError("Conversation not found")
         return Message(**row)
+
+    async def question_context(
+        self, conversation_id: UUID, message_id: UUID
+    ) -> tuple[str, History]:
+        """Read only message text. Citation metadata never enters model context."""
+        rows = (
+            await self.session.execute(
+                text("""
+            SELECT current_message.content AS question, prior.content AS previous,
+                   answer.content AS answer
+            FROM agent.conversations c
+            JOIN agent.messages current_message ON current_message.conversation_id=c.id
+            LEFT JOIN LATERAL (
+                SELECT m.id, m.content, m.sequence_number
+                FROM agent.messages m
+                WHERE m.conversation_id=c.id AND m.role='USER' AND m.status='COMPLETED'
+                  AND m.sequence_number < current_message.sequence_number
+                ORDER BY m.sequence_number DESC LIMIT 5
+            ) prior ON true
+            LEFT JOIN agent.executions e ON e.input_message_id=prior.id
+                AND e.conversation_id=c.id AND e.status='COMPLETED'
+            LEFT JOIN agent.messages answer ON answer.execution_id=e.id
+                AND answer.role='ASSISTANT' AND answer.status='COMPLETED'
+                AND answer.sequence_number BETWEEN prior.sequence_number+1
+                                               AND current_message.sequence_number-1
+            WHERE c.id=:conversation AND c.mode='KNOWLEDGE' AND c.deleted_at IS NULL
+              AND current_message.id=:message AND current_message.role='USER'
+              AND current_message.status='COMPLETED' AND identity.is_active_employee()
+            ORDER BY prior.sequence_number
+        """),
+                {"conversation": conversation_id, "message": message_id},
+            )
+        ).all()
+        if not rows:
+            raise LookupError("Conversation input not found")
+        return rows[0].question, tuple(
+            HistoryTurn(row.previous, row.answer)
+            for row in rows
+            if row.previous is not None
+        )
 
     async def history(
         self, conversation_id: UUID, *, limit: int = 50, cursor: str | None = None

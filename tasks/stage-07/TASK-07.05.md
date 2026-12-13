@@ -1,0 +1,14 @@
+# TASK-07.05 — Answer evaluation and final verification
+
+Follow AGENTS.md and existing design/API contracts. Complete Stage 07 only. Reuse existing harness and corpus; no new dependencies, models, migrations or unrelated refactors.
+
+## Tasks
+1. Verify approved local qwen3:4b manifest, context configuration, thinking disabled, structured output and streaming against real Ollama. Use existing model only; if unavailable ask operator to provision it. Verify Docker connectivity without exposing Ollama publicly. Check actual prompt token counts (including template/schema overhead), output reserve and truncation behavior at boundaries. Do not claim exact accounting without evidence; retain conservative bounds or report unresolved gaps. Test cancellation, deadline and model outage; Search must remain available.
+2. Reuse Stage 06's 52 labeled queries with independently defined expected facts and evidence. Include answerable, partial, no-answer, conflicting evidence and malicious document cases. Evaluate correctness, claim-level support, citation validity and semantic support, abstention and partial-answer behavior separately. Use reproducible rubric and record denominators, failures and representative examples; distinguish automated checks from human judgment. No paid judge or fabricated scores. Verify no unauthorized evidence or output, including access/version changes during inference and repair. Treat leakage as blocking. Fix only evidenced major defects and rerun affected tests.
+3. Measure real Ask latency (cold/warm, bounded concurrency within rate limits), generation token counts and peak host/GPU memory where measurable. Report sample sizes, p50/p95 and limitations; compare against existing objectives without silently changing deadlines. Exercise authenticated HTTP against actual configured deployment image with disposable infrastructure. Verify invalid requests, CSRF, rate limits, empty evidence without inference, malformed output/repair, outage and recovery. Do not start persistent dev servers or mutate persistent data; clean up disposable resources.
+4. Run four previously skipped restricted-role Ask tests, full backend/frontend regression, relevant opt-ins, Linux mypy, Ruff, frontend lint/typecheck/build, offline lock check, Compose validation and git diff --check. Account for skips explicitly; unavailable required checks are blockers, not passes.
+
+## Deliverables
+Concise reproducible results in existing evaluation documentation or one short report. Record exact model/configuration, metrics, limitations and commands. Manual operator Swagger/browser verification remains deferred; document expected supported answer/citations, abstention, 422 and sanitized 503. Do not claim production quality from synthetic data.
+
+Stop after this task. No commit/push or next task. Report in 15–20 lines where practical: changes, actual tests and metrics, unresolved blockers, manual verification status, READY_FOR_REVIEW or BLOCKED.

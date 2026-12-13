@@ -13,11 +13,15 @@ param(
     [string]$EvidenceModels,
     [string]$SearchModels,
     [switch]$RetrievalEvaluation,
+    [switch]$AnswerEvaluation,
+    [switch]$RealOllama,
     [string]$RetrievalImage,
     [switch]$KeywordVerification
 )
 
 $ErrorActionPreference = 'Stop'
+if ($RealOllama -and -not $AnswerEvaluation) { throw 'RealOllama requires AnswerEvaluation' }
+if ($AnswerEvaluation -and -not $RetrievalImage) { throw 'AnswerEvaluation requires RetrievalImage' }
 if (($RetrievalEvaluation -or $RetrievalImage) -and -not $SearchModels) {
     throw 'Retrieval evaluation and deployment verification require -SearchModels'
 }
@@ -107,6 +111,12 @@ if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels 
         target: /models
         read_only: true
 "@
+        if ($AnswerEvaluation) {
+            $deployment = $deployment.Replace('      RETRIEVAL_ENABLED:', "      OLLAMA_BASE_URL: http://127.0.0.1:11435`n      RETRIEVAL_ENABLED:")
+            if ($RealOllama) {
+                $deployment = $deployment.Replace('    cpus: 2', "    networks: [default, inference]`n    cpus: 2")
+            }
+        }
         $override = $override -replace '(?m)^  backend:\r?\n    ports: !reset \[\]', $deployment
     }
 }
@@ -145,6 +155,8 @@ networks:
     internal: true
 '@
 }
+
+if ($RealOllama) { $override += "`n  inference: {}" }
 
 function Invoke-TransactionCompose {
     $override | docker compose -p $project -f compose.yaml -f - @args
@@ -301,6 +313,15 @@ try {
             }
             Invoke-TransactionCompose up -d --no-build --no-deps --wait --wait-timeout 90 backend
             Invoke-TransactionCompose --profile dev run --rm --no-deps -e "CONTEXTOPS_DEPLOYMENT_EXPECTED=$expected" backend-dev pytest -s tests/integration/test_retrieval_deployment.py
+            if ($AnswerEvaluation -and $expected -eq 'reranked') {
+                # The probe binds only to loopback and exits with the test container.
+                $savedOverride = $override
+                try {
+                    $override = $override.Replace('  backend-dev:', "  backend-dev:`n    network_mode: service:backend")
+                    $mode = if ($RealOllama) { 'real' } else { 'fixture' }
+                    Invoke-TransactionCompose --profile dev run --rm --no-deps -e "CONTEXTOPS_ANSWER_EVALUATION=$mode" backend-dev pytest -s tests/integration/test_answer_deployment.py
+                } finally { $override = $savedOverride }
+            }
             $backendId = Invoke-TransactionCompose ps -q backend
             Invoke-TransactionCompose stop -t 15 backend
             $exit = docker inspect --format '{{.State.ExitCode}}' $backendId

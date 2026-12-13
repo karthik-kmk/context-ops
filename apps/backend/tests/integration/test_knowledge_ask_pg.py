@@ -64,7 +64,9 @@ def test_guards_and_rate(monkeypatch, inspector):
         assert client.post(ASK, json=BODY, headers=headers).status_code == 401
 
 
-@pytest.mark.parametrize("race", ["session", "version", "delete"])
+@pytest.mark.parametrize(
+    "race", ["session", "version", "delete", "repair-version", "repair-delete"]
+)
 def test_ask_restricted_scope_and_races(monkeypatch, corpus, inspector, race):
     actor = seed_user()
     document, version, chunk = corpus
@@ -101,13 +103,15 @@ def test_ask_restricted_scope_and_races(monkeypatch, corpus, inspector, race):
         calls.append(request)
         evidence = json.loads(request.messages[1].content)["evidence"]
         assert [e["chunk_id"] for e in evidence] == [str(allowed)]
-        if len(calls) == 2:
+        if race.startswith("repair-") and len(calls) == 2:
+            return LLMResponse(text="invalid")
+        if len(calls) >= 2:
             if race == "session":
                 inspector.execute(
                     "UPDATE identity.sessions SET revoked_at=now() WHERE user_id=%s",
                     (actor.id,),
                 )
-            elif race == "version":
+            elif race.endswith("version"):
                 inspector.execute(
                     "UPDATE knowledge.documents SET active_version_id=%s WHERE id=%s",
                     (other[2], own[0]),
@@ -146,3 +150,4 @@ def test_ask_restricted_scope_and_races(monkeypatch, corpus, inspector, race):
         response = client.post(ASK, headers=headers, json=BODY)
         assert response.status_code == (401 if race == "session" else 403)
         assert "Policy" not in response.text and "citations" not in response.json()
+        assert len(calls) == (3 if race.startswith("repair-") else 2)

@@ -28,6 +28,7 @@ class LLMRequest(BaseModel):
     messages: tuple[Message, ...] = Field(min_length=1)
     tools: tuple[Tool, ...] = ()
     output_type: type[BaseModel] | None = None
+    context_window: int | None = Field(default=None, gt=0)
     max_tokens: int = Field(default=1024, gt=0)
     temperature: float = Field(default=0, ge=0, le=2)
 

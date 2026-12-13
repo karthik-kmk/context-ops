@@ -51,13 +51,21 @@ def _payload(request: LLMRequest, model: str, stream: bool) -> dict[str, object]
                 for call in message.tool_calls
             ]
         messages.append(item)
+    options: dict[str, int | float] = {
+        "temperature": request.temperature,
+        "num_predict": request.max_tokens,
+    }
+    if request.context_window is not None:
+        options["num_ctx"] = request.context_window
     body: dict[str, object] = dict(
         model=model,
         messages=messages,
         stream=stream,
         think=False,
-        options={"temperature": request.temperature, "num_predict": request.max_tokens},
+        options=options,
     )
+    if request.context_window is not None:
+        body.update(truncate=False, shift=False)
     if request.tools:
         body["tools"] = [
             {"type": "function", "function": tool.model_dump()}

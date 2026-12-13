@@ -106,7 +106,7 @@ class EvidenceResult:
     reranked: bool
 
 
-def _serialize(items: Sequence[EvidenceItem]) -> str:
+def serialize_evidence(items: Sequence[EvidenceItem]) -> str:
     return json.dumps(
         [
             {
@@ -171,7 +171,7 @@ class _Budget:
             ):
                 return False
         # Measure the entire payload so token boundaries between items are included.
-        serialized = _serialize([*self.items, item])
+        serialized = serialize_evidence([*self.items, item])
         cost = self._tokenizer.count(serialized, special_tokens=True)
         if type(cost) is not int or cost < 1:
             raise EvidenceIntegrityError("Invalid evidence token count")

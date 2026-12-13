@@ -140,7 +140,16 @@ class WorkerSettings(ServiceSettings):
     document_storage_root: Path
 
 
+class InteractiveSettings(WorkerSettings):
+    interactive_enabled: bool = False
+    retrieval_bge_models_root: Path | None = None
+    retrieval_minilm_models_root: Path | None = None
+    retrieval_rerank_enabled: bool = False
+    retrieval_warmup_timeout_seconds: Annotated[float, Field(ge=1, le=120)] = 60
+
+
 class DispatcherSettings(ServiceSettings):
+    interactive_enabled: bool = False
     ingestion_enabled: bool = False
     postgres_user: Literal["contextops_dispatcher"] = "contextops_dispatcher"
     postgres_password: SecretStr = Field(

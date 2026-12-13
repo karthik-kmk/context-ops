@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from redis.asyncio import Redis
 
 from contextops.modules.identity.auth import (
     AuthContext,
@@ -140,6 +141,7 @@ class ChatHttp:
     general: ValkeyUserLimiter
     messages: ValkeyUserLimiter
     submission: SubmitMessage
+    streams: Redis | None = None
 
 
 @dataclass(frozen=True, slots=True)

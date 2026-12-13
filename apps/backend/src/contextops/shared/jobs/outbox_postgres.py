@@ -8,7 +8,7 @@ _CLAIM = text("""
         SELECT e.id, j.correlation_id
         FROM infra.outbox_events AS e
         JOIN infra.jobs AS j ON (j.tenant_id, j.id) = (e.tenant_id, e.job_id)
-        WHERE j.queue_name = 'ingestion' AND j.status IN ('PENDING', 'QUEUED', 'RETRY_WAIT')
+        WHERE j.queue_name = :queue AND j.status IN ('PENDING', 'QUEUED', 'RETRY_WAIT')
           AND j.attempt_count < j.max_attempts AND j.available_at <= statement_timestamp()
           AND e.job_attempt = j.attempt_count AND e.payload ->> 'schema_version' = '1'
           AND (
@@ -65,7 +65,7 @@ _RETIRE = text("""
     WITH obsolete AS (
         SELECT e.id FROM infra.outbox_events AS e
         JOIN infra.jobs AS j ON (j.tenant_id, j.id) = (e.tenant_id, e.job_id)
-        WHERE j.queue_name = 'ingestion'
+        WHERE j.queue_name = :queue
           AND (j.status IN ('CANCELLED', 'FAILED', 'SUCCEEDED') OR e.job_attempt < j.attempt_count)
           AND (e.status = 'PENDING'
                OR (e.status = 'PUBLISHING' AND e.lease_expires_at <= statement_timestamp()))
@@ -80,14 +80,17 @@ _RETIRE = text("""
 
 
 class PostgresOutbox:
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: UnitOfWork, queue: str = "ingestion") -> None:
         self._uow = uow
+        self._queue = queue
 
     async def claim(self, *, include_lost: bool = False) -> list[Publication]:
         async with self._uow.unscoped() as session:
             if include_lost:
-                await session.execute(_RETIRE)
-            result = await session.execute(_CLAIM, {"include_lost": include_lost})
+                await session.execute(_RETIRE, {"queue": self._queue})
+            result = await session.execute(
+                _CLAIM, {"include_lost": include_lost, "queue": self._queue}
+            )
             return [Publication(*row) for row in result]
 
     async def acknowledge(self, claim: Publication) -> bool:

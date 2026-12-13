@@ -14,7 +14,13 @@ from contextops.bootstrap.ingestion import (
     READINESS_KEY,
     readiness_client,
 )
-from contextops.bootstrap.worker import INGESTION_QUEUE, JobReference, create_celery_app
+from contextops.bootstrap.worker import (
+    INGESTION_QUEUE,
+    KNOWLEDGE_READY,
+    KNOWLEDGE_TASK,
+    JobReference,
+    create_celery_app,
+)
 from contextops.shared.config import DispatcherSettings
 from contextops.shared.database import (
     UnitOfWork,
@@ -49,7 +55,9 @@ class CeleryPublisher:
                     self._app.send_task(
                         self._task_name,
                         args=[payload],
-                        queue=INGESTION_QUEUE,
+                        queue="interactive"
+                        if self._task_name == KNOWLEDGE_TASK
+                        else INGESTION_QUEUE,
                         producer=producer,
                         retry=False,
                     )
@@ -81,17 +89,29 @@ async def run(settings: DispatcherSettings) -> None:
         await asyncio.to_thread(check_broker, app)
         if not settings.ingestion_enabled:
             log.info("ingestion_dispatch_gated")
+        if not settings.ingestion_enabled and not settings.interactive_enabled:
             await stop.wait()
             return
 
-        async def ready() -> bool:
-            try:
-                return bool(await broker.exists(READINESS_KEY))
-            except RedisError:
-                return False
+        async def dispatch(queue: str, task: str, key: str) -> None:
+            async def ready() -> bool:
+                try:
+                    return bool(await broker.exists(key))
+                except RedisError:
+                    return False
 
-        outbox = PostgresOutbox(UnitOfWork(create_session_factory(engine)))
-        await Dispatcher(outbox, CeleryPublisher(app)).run(stop, ready=ready)
+            outbox = PostgresOutbox(UnitOfWork(create_session_factory(engine)), queue)
+            await Dispatcher(outbox, CeleryPublisher(app, task)).run(stop, ready=ready)
+
+        async with asyncio.TaskGroup() as group:
+            if settings.ingestion_enabled:
+                group.create_task(
+                    dispatch(INGESTION_QUEUE, INGESTION_TASK, READINESS_KEY)
+                )
+            if settings.interactive_enabled:
+                group.create_task(
+                    dispatch("interactive", KNOWLEDGE_TASK, KNOWLEDGE_READY)
+                )
     finally:
         app.close()
         await broker.aclose()

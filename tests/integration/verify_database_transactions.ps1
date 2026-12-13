@@ -203,7 +203,7 @@ if ($ReviewAuth) {
 
 $passwordKeys = @('POSTGRES_PASSWORD', 'CONTEXTOPS_MIGRATOR_PASSWORD', 'CONTEXTOPS_APP_PASSWORD',
                   'CONTEXTOPS_WORKER_PASSWORD', 'CONTEXTOPS_MAINTENANCE_PASSWORD')
-if ($DeliveryVerification) { $passwordKeys += 'CONTEXTOPS_DISPATCHER_PASSWORD' }
+if ($DeliveryVerification -or $ChatVerification) { $passwordKeys += 'CONTEXTOPS_DISPATCHER_PASSWORD' }
 $originalPasswords = @{}
 
 try {
@@ -231,8 +231,8 @@ try {
     if ($ChatVerification) {
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
         Invoke-TransactionCompose --profile dev build backend-dev
-        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest -q tests/unit/test_chat.py tests/integration/test_chat_pg.py tests/integration/test_chat_api.py tests/unit/test_conversation.py tests/unit/test_answer.py tests/unit/test_prompt.py tests/unit/test_ask_api.py tests/unit/test_knowledge_search.py
-        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src/contextops/modules/agent src/contextops/bootstrap/api.py src/contextops/modules/retrieval/answer.py src/contextops/modules/retrieval/prompt.py src/contextops/modules/retrieval/search.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_DELIVERY_INTEGRATION=1 backend-dev pytest -q tests/integration/test_execution.py tests/unit/test_worker.py tests/integration/test_ingestion_delivery.py tests/unit/test_chat.py tests/integration/test_chat_pg.py tests/integration/test_chat_api.py tests/unit/test_conversation.py tests/unit/test_answer.py tests/unit/test_prompt.py tests/unit/test_ask_api.py tests/unit/test_knowledge_search.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src/contextops/modules/agent src/contextops/modules/identity/auth_api.py src/contextops/bootstrap/api.py src/contextops/bootstrap/retrieval.py src/contextops/bootstrap/worker.py src/contextops/bootstrap/interactive.py src/contextops/bootstrap/dispatcher.py src/contextops/shared/config.py src/contextops/shared/jobs/outbox_postgres.py src/contextops/modules/retrieval/answer.py src/contextops/modules/retrieval/prompt.py src/contextops/modules/retrieval/search.py
         return
     }
     if ($ReviewBootstrap -or $ReviewAuth) {

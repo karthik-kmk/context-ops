@@ -7,7 +7,7 @@ services:
     depends_on:
       valkey:
         condition: service_healthy
-    environment:
+    environment: &retrieval_settings
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
       LLM_MODEL: ${LLM_MODEL:-qwen3:4b}
@@ -18,7 +18,7 @@ services:
       RETRIEVAL_RERANK_ENABLED: ${RETRIEVAL_RERANK_ENABLED:-false}
       RETRIEVAL_MINILM_MODELS_ROOT: /retrieval/minilm
       RETRIEVAL_WARMUP_TIMEOUT_SECONDS: ${RETRIEVAL_WARMUP_TIMEOUT_SECONDS:-60}
-    volumes:
+    volumes: &retrieval_models
       - type: bind
         source: ${RETRIEVAL_BGE_MODELS_HOST:?Set RETRIEVAL_BGE_MODELS_HOST}
         target: /retrieval/bge
@@ -31,3 +31,25 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+  interactive-worker:
+    profiles: ["interactive"]
+    build:
+      context: ./apps/backend
+      target: retrieval-runtime
+    command: ["python", "-m", "contextops.bootstrap.interactive"]
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+    environment:
+      <<: *retrieval_settings
+      INTERACTIVE_ENABLED: ${INTERACTIVE_ENABLED:-false}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: contextops_worker
+      CONTEXTOPS_WORKER_PASSWORD: ${CONTEXTOPS_WORKER_PASSWORD:-}
+      DOCUMENT_STORAGE_ROOT: /var/lib/contextops/documents
+      VALKEY_HOST: valkey
+    volumes: *retrieval_models

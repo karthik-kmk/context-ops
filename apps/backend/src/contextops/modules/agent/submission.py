@@ -137,8 +137,8 @@ class SubmitMessage:
             await session.execute(
                 text("""
                 INSERT INTO agent.executions
-                    (id,tenant_id,user_id,conversation_id,input_message_id,llm_provider,llm_model,correlation_id)
-                VALUES (:execution,:tenant,:owner,:chat,:message,:provider,:model,:correlation)
+                    (id,tenant_id,user_id,conversation_id,input_message_id,llm_provider,llm_model,correlation_id,next_event_sequence)
+                VALUES (:execution,:tenant,:owner,:chat,:message,:provider,:model,:correlation,2)
             """),
                 dict(
                     execution=execution,
@@ -156,6 +156,13 @@ class SubmitMessage:
                 UPDATE agent.messages SET execution_id=:execution WHERE id=:message
             """),
                 dict(execution=execution, message=message.id),
+            )
+            await session.execute(
+                text("""
+                INSERT INTO agent.execution_events(tenant_id,user_id,execution_id,sequence_number,event_type,payload)
+                VALUES (:tenant,:owner,:execution,1,'execution.queued','{"generation_attempt": 0}'::jsonb)
+            """),
+                dict(tenant=actor.tenant_id, owner=actor.user_id, execution=execution),
             )
             await _enqueue(session, execution, correlation, actor)
             return Receipt(conversation, message.id, execution, "QUEUED")

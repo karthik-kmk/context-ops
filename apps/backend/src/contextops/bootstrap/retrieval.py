@@ -29,7 +29,7 @@ from contextops.modules.retrieval.reranking import (
     RerankPassage,
 )
 from contextops.modules.retrieval.search import KnowledgeSearch
-from contextops.shared.config import Settings
+from contextops.shared.config import InteractiveSettings, Settings
 from contextops.shared.database import UnitOfWork
 from contextops.shared.embedding import (
     EmbeddingError,
@@ -61,7 +61,7 @@ class _UnavailableReranker:
 
 
 async def open_knowledge_search(
-    settings: Settings, uow: UnitOfWork, resources: AsyncExitStack
+    settings: Settings | InteractiveSettings, uow: UnitOfWork, resources: AsyncExitStack
 ) -> KnowledgeSearch:
     root = settings.retrieval_bge_models_root
     if (

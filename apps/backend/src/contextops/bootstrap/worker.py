@@ -28,6 +28,8 @@ from contextops.shared.database import (
 )
 
 INGESTION_QUEUE = "ingestion"
+KNOWLEDGE_TASK = "contextops.interactive.knowledge"
+KNOWLEDGE_READY = "contextops:interactive:knowledge:08.04:ready"
 QUEUES = (INGESTION_QUEUE, "interactive", "actions", "maintenance")
 T = TypeVar("T")
 

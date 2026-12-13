@@ -1697,3 +1697,41 @@ stop Compose manually when finished.
 ```powershell
 docker compose stop backend valkey postgres
 ```
+
+### Verify knowledge execution and reconnects
+
+Run `powershell -NoProfile -File tests/integration/verify_database_transactions.ps1 -ChatVerification`
+for a disposable Flyway, PostgreSQL, Valkey and Celery check with synthetic evidence
+and a fake model. The harness removes its own containers and database volume.
+
+For manual review, use the existing retrieval model mounts, local Ollama, worker
+and dispatcher credentials and authenticated API configuration. Delivery defaults
+to disabled. Enabling it can process previously submitted knowledge jobs.
+
+```powershell
+$env:INTERACTIVE_ENABLED = "true"
+docker compose -f compose.yaml -f compose.retrieval.yaml --profile interactive --profile dispatcher up -d --build backend interactive-worker outbox-dispatcher
+```
+
+1. Sign in and use the session cookie, allowed Origin and CSRF token for mutations.
+   Create a KNOWLEDGE conversation and submit a message with a new client_message_id.
+   Expect 202. GET the execution URL in Location and open its `/events` suffix
+   with authenticated fetch. A missing worker leaves the job pending.
+2. Resume with the last complete SSE id in `Last-Event-ID`. Expect only later
+   events. On `stream.resync_required`, reload execution detail and history.
+   Heartbeat comments arrive every 15 seconds. Closing the stream releases a
+   slot and leaves execution running. Durable replay ends seven days after completion.
+3. On `message.completed`, fetch the supplied history URL and match message_id.
+   Only committed messages and freshly authorized citations are authoritative.
+   Provisional deltas and Valkey delta replay are deferred. No raw provider JSON
+   or partial citations are streamed.
+4. POST `/api/v1/executions/{id}/cancel` during another run. Expect 202 when
+   cancellation wins, or 200 with the existing terminal result. DELETE the
+   conversation and expect 204 followed by 404 for history, detail and events.
+   Deletion invalidates undispatched actions. A dispatched write may still complete.
+   Physical cleanup is deferred. AGENT execution remains disabled.
+
+```powershell
+docker compose -f compose.yaml -f compose.retrieval.yaml --profile interactive --profile dispatcher stop interactive-worker outbox-dispatcher backend
+Remove-Item Env:INTERACTIVE_ENABLED
+```

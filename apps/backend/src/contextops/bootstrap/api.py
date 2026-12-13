@@ -18,6 +18,7 @@ from contextops.bootstrap.llm import LazyLLM, LLMSettings
 from contextops.bootstrap.retrieval import open_knowledge_search
 from contextops.modules.agent.api import ChatHttp
 from contextops.modules.agent.api import router as chat_router
+from contextops.modules.agent.execution_api import router as execution_router
 from contextops.modules.agent.submission import SubmitMessage
 from contextops.modules.documents.lifecycle import DocumentLifecycle
 from contextops.modules.documents.lifecycle_api import DocumentHttp
@@ -133,6 +134,7 @@ def create_app(
                         unavailable_detail="Chat is temporarily unavailable.",
                     ),
                     SubmitMessage(unit_of_work, key, llm.llm_provider, llm.llm_model),
+                    valkey,
                 )
                 document_http = DocumentHttp(
                     unit_of_work, key, DocumentLifecycle(unit_of_work, document_storage)
@@ -231,6 +233,7 @@ def create_app(
             "X-CSRF-Token",
             "X-Request-ID",
             "Idempotency-Key",
+            "Last-Event-ID",
         ],
         expose_headers=["X-Request-ID", "Location"],
     )
@@ -241,6 +244,7 @@ def create_app(
     app.include_router(document_lifecycle_router)
     app.include_router(search_router)
     app.include_router(chat_router)
+    app.include_router(execution_router)
     app.include_router(ask_router)
 
     @app.exception_handler(AuthError)

@@ -140,7 +140,11 @@ class AuthRoute(APIRoute):
                 )
             except Exception:
                 response = problem(AuthError(500, "INTERNAL_ERROR", "Request failed."))
-            response.headers["Cache-Control"] = "no-store"
+            response.headers["Cache-Control"] = (
+                "no-cache, no-transform"
+                if response.media_type == "text/event-stream"
+                else "no-store"
+            )
             return response
 
         return handle

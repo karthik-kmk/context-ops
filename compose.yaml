@@ -43,6 +43,7 @@ services:
       CONTEXTOPS_WORKER_PASSWORD: ${CONTEXTOPS_WORKER_PASSWORD:-}
       CONTEXTOPS_MAINTENANCE_PASSWORD: ${CONTEXTOPS_MAINTENANCE_PASSWORD:-}
       CONTEXTOPS_DISPATCHER_PASSWORD: ${CONTEXTOPS_DISPATCHER_PASSWORD:-}
+      INTERACTIVE_ENABLED: ${INTERACTIVE_ENABLED:-false}
     volumes:
       - ./database/bootstrap:/bootstrap:ro
     entrypoint: ["psql", "-X", "-q", "-f", "/bootstrap/provision_roles.sql"]

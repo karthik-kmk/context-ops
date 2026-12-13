@@ -61,12 +61,12 @@ SELECT tenant_id, document_id, id, 0, 'fixture policy', ARRAY['Fixture'], 'Fixtu
     2, 3, sha256(convert_to('fixture policy', 'UTF8')), array_fill(1::real, ARRAY[384])::public.vector
 FROM knowledge.document_versions;
 
-INSERT INTO agent.conversations (id, tenant_id, user_id, title, mode)
-VALUES ('00000000-0000-0000-0000-000000000310', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', 'Private conversation', 'KNOWLEDGE');
+INSERT INTO agent.conversations (id, tenant_id, user_id, title, mode, next_message_sequence)
+VALUES ('00000000-0000-0000-0000-000000000310', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', 'Private conversation', 'KNOWLEDGE', 3);
 INSERT INTO agent.messages (id, tenant_id, user_id, conversation_id, sequence_number, role, content, status)
 VALUES ('00000000-0000-0000-0000-000000000311', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000310', 1, 'USER', 'Fixture', 'COMPLETED');
-INSERT INTO agent.executions (id, tenant_id, user_id, conversation_id, input_message_id, llm_provider, llm_model, correlation_id)
-VALUES ('00000000-0000-0000-0000-000000000312', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000310', '00000000-0000-0000-0000-000000000311', 'fixture', 'fixture', gen_random_uuid());
+INSERT INTO agent.executions (id, tenant_id, user_id, conversation_id, input_message_id, llm_provider, llm_model, correlation_id, next_event_sequence)
+VALUES ('00000000-0000-0000-0000-000000000312', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000310', '00000000-0000-0000-0000-000000000311', 'fixture', 'fixture', gen_random_uuid(), 2);
 INSERT INTO agent.execution_events (tenant_id, user_id, execution_id, sequence_number, event_type, payload)
 VALUES ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000312', 1, 'execution.queued', '{}'::jsonb);
 INSERT INTO agent.messages (id, tenant_id, user_id, conversation_id, execution_id, sequence_number, role, content, status)

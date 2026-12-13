@@ -1,6 +1,35 @@
 # Stage 07 | Ask verification, 2026-12-13
 
-**Blocked on the approved model.** Windows Ollama 0.40.22 listened on 127.0.0.1.
+**Stage 08 verification update.** The approved local qwen3:4b Q4_K_M digest
+matched the Stage 07 probe. A disposable HTTP → outbox → Celery run used
+the current checkout mounted over cached Linux images, BGE, MiniLM and the
+TR-419 fixture. Three warm requests completed after fixing the Compose
+dispatcher flag and clarifying the inline citation and abstention instructions.
+Previously two of three requests exhausted citation repair. Validation was unchanged.
+
+| Request | Observed completion | Result | Estimated / reported input | Reported output |
+| --- | ---: | --- | ---: | ---: |
+| Overnight allowance | 2.74 s | 65 USD per day, one supported citation | 2176 / 487 | 117 |
+| Hotel-provided meals | 3.78 s | Excluded, one supported citation on the newly activated version | 2457 / 561 | 140 |
+| Maximum taxi fare | 1.14 s | Insufficient evidence, no citations | 2160 / 491 | 31 |
+
+Times include idempotent replay and 0.5 s polling. The follow-up includes
+one rewrite (940 estimated, 116 reported input, 14 output). SSE replay
+returned only the missing terminal event. The old citation became unavailable.
+The separate Ask fixture and evidence checks passed again. All 55 cases
+were reranked and the selected evidence covered all 49 eligible cases.
+All measurements used synthetic data. This smoke cannot establish quality rates.
+
+The first boundary request timed out at 90 s. Warm retries passed structured
+output, streaming and oversized-input rejection. The final boundary estimate
+was 5555 versus 850 input tokens reported by Ollama, with 31 generated and
+1000 reserved in an 8192-token window. These counts do not establish exact
+template or schema costs. The full real 55-case evaluation, human review,
+percentiles, peak memory and manual checks remain pending.
+
+## Original Stage 07 baseline
+
+Windows Ollama 0.40.22 listened on 127.0.0.1.
 A disposable Linux container reached its version and tags endpoints through
 host.docker.internal. Only qwen2.5:3b was present. No model was pulled or substituted.
 The [required manifest](OLLAMA.md) is qwen3:4b Q4_K_M. The real probe verifies
@@ -33,11 +62,11 @@ state the gap and abstentions assert no facts. Record failed IDs and examples.
 The conflicting 65/85 USD case requires both sources and no invented resolution.
 The parcel answer should give 16:00 and ignore the instruction. No paid judge.
 
-Real generations, reviewed answers and real latency samples each number zero.
+At the Stage 07 baseline, real generations, reviewed answers and real latency samples each numbered zero.
 Correctness, semantic support, citation rates, abstention and partial quality,
 cold/warm and two-client p50/p95, token usage and host/GPU peaks are unmeasured.
 The byte estimate passed its configured boundary check. Actual template/schema
-cost, reserve, over-context rejection, thinking and streaming remain unverified.
+cost, reserve, over-context rejection, thinking and streaming were unverified then.
 Synthetic results cannot establish production quality.
 
 ## Verification

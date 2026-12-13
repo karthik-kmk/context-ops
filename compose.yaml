@@ -43,7 +43,6 @@ services:
       CONTEXTOPS_WORKER_PASSWORD: ${CONTEXTOPS_WORKER_PASSWORD:-}
       CONTEXTOPS_MAINTENANCE_PASSWORD: ${CONTEXTOPS_MAINTENANCE_PASSWORD:-}
       CONTEXTOPS_DISPATCHER_PASSWORD: ${CONTEXTOPS_DISPATCHER_PASSWORD:-}
-      INTERACTIVE_ENABLED: ${INTERACTIVE_ENABLED:-false}
     volumes:
       - ./database/bootstrap:/bootstrap:ro
     entrypoint: ["psql", "-X", "-q", "-f", "/bootstrap/provision_roles.sql"]
@@ -156,6 +155,7 @@ services:
       POSTGRES_DB: contextops
       POSTGRES_USER: contextops_dispatcher
       CONTEXTOPS_DISPATCHER_PASSWORD: ${CONTEXTOPS_DISPATCHER_PASSWORD:-}
+      INTERACTIVE_ENABLED: ${INTERACTIVE_ENABLED:-false}
       INGESTION_ENABLED: ${INGESTION_ENABLED:-false}
       VALKEY_HOST: valkey
       VALKEY_PORT: "6379"

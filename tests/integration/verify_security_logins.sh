@@ -24,7 +24,7 @@ BEGIN
         RAISE EXCEPTION 'Unexpected schema ownership';
     END IF;
     IF (SELECT count(*) FROM pg_policies
-        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 95 THEN
+        WHERE schemaname IN ('identity','knowledge','agent','integrations','actions','infra','audit','checkpoints')) <> 103 THEN
         RAISE EXCEPTION 'Unexpected application policy count';
     END IF;
     IF (SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
@@ -46,13 +46,33 @@ BEGIN
           AND (tablename, policyname, cmd) IN (
               ('jobs', 'jobs_ingestion_dispatcher_read', 'SELECT'),
               ('jobs', 'jobs_ingestion_dispatcher_queue', 'UPDATE'),
-              ('outbox_events', 'outbox_ingestion_dispatcher', 'ALL')
-          )) <> 3
+              ('outbox_events', 'outbox_ingestion_dispatcher', 'ALL'),
+              ('jobs', 'knowledge_dispatch_read', 'SELECT'),
+              ('jobs', 'knowledge_dispatch_queue', 'UPDATE'),
+              ('outbox_events', 'knowledge_dispatch_events', 'ALL')
+          )) <> 6
+       OR has_schema_privilege('contextops_dispatcher', 'agent', 'USAGE')
        OR has_schema_privilege('contextops_dispatcher', 'knowledge', 'USAGE')
        OR has_column_privilege('contextops_dispatcher', 'infra.jobs', 'resource_id', 'SELECT')
        OR has_column_privilege('contextops_dispatcher', 'infra.jobs', 'claim_token', 'UPDATE')
        OR NOT has_column_privilege('contextops_dispatcher', 'infra.outbox_events', 'published_at', 'UPDATE')
-    THEN RAISE EXCEPTION 'Unexpected ingestion dispatcher policies or privileges'; END IF;
+    THEN RAISE EXCEPTION 'Unexpected dispatcher policies or privileges'; END IF;
+    IF (SELECT count(*) FROM pg_policies
+        WHERE roles = ARRAY['contextops_lifecycle_definer']::name[]
+          AND (schemaname, tablename, policyname, cmd) IN (
+              ('agent','executions','execution_owner_lifecycle','ALL'),
+              ('agent','execution_events','cancellation_event','INSERT'),
+              ('actions','actions','action_owner_lifecycle','ALL'),
+              ('actions','action_attempts','attempt_owner_lifecycle','ALL'),
+              ('infra','jobs','knowledge_job_lifecycle','ALL')
+          )) <> 5
+       OR NOT has_function_privilege('contextops_worker','infra.expired_knowledge_jobs(uuid)','EXECUTE')
+       OR NOT has_function_privilege('contextops_worker','agent.lock_answer_sources(uuid[])','EXECUTE')
+       OR has_function_privilege('contextops_app','infra.expired_knowledge_jobs(uuid)','EXECUTE')
+       OR has_function_privilege('contextops_app','agent.lock_answer_sources(uuid[])','EXECUTE')
+       OR NOT has_function_privilege('contextops_app','agent.cancel_owned_work(uuid,uuid)','EXECUTE')
+       OR has_function_privilege('contextops_worker','agent.cancel_owned_work(uuid,uuid)','EXECUTE')
+    THEN RAISE EXCEPTION 'Unexpected knowledge lifecycle policies or privileges'; END IF;
     IF EXISTS (
         SELECT 1 FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
         CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) AS acl

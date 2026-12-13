@@ -174,6 +174,13 @@ def test_racing_submissions(tmp_path, inspector, identical):
         """,
             (execution,),
         ).fetchone() == ("PENDING", "PENDING", "KNOWLEDGE_EXECUTION", "interactive", 2)
+        # A later dispatcher test consumes all eligible jobs in this database.
+        assert (
+            c.post(
+                results[winner].headers["Location"] + "/cancel", headers=h
+            ).status_code
+            == 202
+        )
 
 
 def test_rollback(tmp_path, inspector, monkeypatch):
@@ -198,5 +205,10 @@ def test_rollback(tmp_path, inspector, monkeypatch):
             reached and response.status_code == 500 and "sensitive" not in response.text
         )
         assert counts(inspector, owner) == (0, 0, 0, 0)
-        assert c.post(url, json=payload, headers=h).status_code == 202
+        accepted = c.post(url, json=payload, headers=h)
+        assert accepted.status_code == 202
         assert c.get(url).json()["items"][0]["sequence_number"] == 1
+        assert (
+            c.post(accepted.headers["Location"] + "/cancel", headers=h).status_code
+            == 202
+        )

@@ -11,6 +11,7 @@ param(
     [string]$HybridModels,
     [string]$RerankerModels,
     [string]$EvidenceModels,
+    [string]$SearchModels,
     [switch]$KeywordVerification
 )
 
@@ -46,9 +47,10 @@ services:
 '@
 
 if ($IngestionModels) { $DeliveryVerification = $true }
-if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels -or $EvidenceModels) {
-    $modelRoot = if ($IngestionModels) { $IngestionModels } elseif ($RetrievalModels) { $RetrievalModels } elseif ($HybridModels) { $HybridModels } elseif ($RerankerModels) { $RerankerModels } else { $EvidenceModels }
+if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels -or $EvidenceModels -or $SearchModels) {
+    $modelRoot = if ($IngestionModels) { $IngestionModels } elseif ($RetrievalModels) { $RetrievalModels } elseif ($HybridModels) { $HybridModels } elseif ($RerankerModels) { $RerankerModels } elseif ($EvidenceModels) { $EvidenceModels } else { $SearchModels }
     $modelPath = (Resolve-Path -LiteralPath $modelRoot).Path.Replace('\', '/')
+    $modelMemory = if ($SearchModels) { '4g' } else { '5g' }
     $originalService = @'
   backend-dev:
     volumes:
@@ -58,7 +60,7 @@ if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels 
     $modelService = @"
   backend-dev:
     cpus: 2
-    mem_limit: 5g
+    mem_limit: $modelMemory
     build:
       target: parser-development
     volumes:
@@ -101,7 +103,7 @@ if ($DeliveryVerification) {
 '@
 }
 
-if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels -or $EvidenceModels) {
+if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels -or $EvidenceModels -or $SearchModels) {
     $override += @'
 
 networks:
@@ -191,7 +193,7 @@ try {
         return
     }
     if (-not $SecurityOnly) {
-        if ($WorkerVerification -or $RetrievalModels -or $KeywordVerification -or $HybridModels -or $RerankerModels -or $EvidenceModels) {
+        if ($WorkerVerification -or $RetrievalModels -or $KeywordVerification -or $HybridModels -or $RerankerModels -or $EvidenceModels -or $SearchModels) {
             Invoke-TransactionCompose --profile dev build backend-dev
         } else {
             Invoke-TransactionCompose --profile dev build backend-dev backend
@@ -252,8 +254,11 @@ try {
     if ($EvidenceModels) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_EVIDENCE_TOKENIZER=/models/bge/tokenizer.json backend-dev pytest -s tests/integration/test_evidence_assembly_pg.py tests/unit/test_evidence_assembly.py
     }
+    if ($SearchModels) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_SEARCH_MODELS=/models backend-dev pytest -s tests/integration/test_search_api.py tests/unit/test_knowledge_search.py tests/unit/test_evidence_assembly.py
+    }
     Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
-    if (($RetrievalModels -or $KeywordVerification -or $HybridModels -or $RerankerModels -or $EvidenceModels) -and -not $WorkerVerification) {
+    if (($RetrievalModels -or $KeywordVerification -or $HybridModels -or $RerankerModels -or $EvidenceModels -or $SearchModels) -and -not $WorkerVerification) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff check .
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev ruff format --check .
         Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src

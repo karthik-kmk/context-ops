@@ -703,6 +703,97 @@ inside the overall retrieval deadline. A cold request can fall back to RRF while
 loading finishes in the occupied slot. Authorization is rechecked after
 scoring or fallback, and integrity failures propagate.
 
+### Run the local knowledge search API
+
+Use the existing database and identity setup, including an active employee who
+has changed their temporary password. For local HTTP on port 8000, include
+`http://127.0.0.1:8000` in `AUTH_ALLOWED_ORIGINS` and follow the local cookie
+settings in the identity setup. Follow the [BGE provisioning commands](#local-bge-embeddings)
+and, for reranking, the [MiniLM provisioning commands](#provision-and-verify-the-local-minilm-reranker).
+Set the paths below to those dedicated model directories. The API verifies their
+pinned hashes on startup.
+
+```powershell
+$bge = 'C:\models\bge'
+$minilm = 'C:\models\minilm'
+# BGE revision 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a
+Get-Item "$bge\config.json", "$bge\tokenizer.json", "$bge\model.safetensors"
+# MiniLM revision 233902d25c440f23af6f7d6e94d2946bac0bee0a (optional)
+Get-Item "$minilm\config.json", "$minilm\tokenizer.json", "$minilm\model.safetensors"
+$env:RETRIEVAL_BGE_MODELS_HOST = $bge
+$env:RETRIEVAL_MINILM_MODELS_HOST = $minilm
+$env:RETRIEVAL_RERANK_ENABLED = 'true' # Set false and omit the MiniLM path for hybrid search only.
+docker compose -f compose.yaml -f compose.retrieval.yaml config --quiet
+docker compose -f compose.yaml -f compose.retrieval.yaml up -d --build backend
+```
+
+The override limits the backend to 2 CPUs and 4 GiB. Each API process loads
+its own model instances at startup and reuses them across requests. The default
+warm-up deadline is 60 seconds. Shutdown drains native work already in progress.
+Readiness keeps its existing infrastructure checks after startup. The BGE
+tokenizer is required even for keyword search. Missing BGE weights or unavailable
+vector inference can serve keyword evidence with a warning. If enabled and
+unavailable, MiniLM produces a warning and preserves the fused ranking. A
+checksum mismatch or warm-up timeout fails startup. The runtime uses read-only
+mounts and never downloads models.
+
+Sign in using the [identity workflow](#review-the-authentication-api), obtain the
+CSRF token from `GET /api/v1/auth/csrf`, and send it as `X-CSRF-Token` with the
+session cookie from the configured origin. Use Swagger at
+`http://127.0.0.1:8000/docs` and submit `POST /api/v1/knowledge/search` with an
+indexed, authorized document matching the query.
+
+```json
+{"query":"forklift inspection","top_k":5,"filters":{"visibility":"COMPANY"}}
+```
+
+Expect `200` with ranked chunks, document and version IDs, section paths, page
+references where available, retrieval mode and warnings. Ranking scores are
+ordering signals. `top_k` caps the returned chunks, including adjacent chunks.
+The 4,000-token evidence budget and access checks can reduce the count, including
+to zero. The route allows 30 requests per user per minute and has a 120-second
+deadline. Expect `401` without a session, `403` with missing CSRF or a mandatory
+password change, and `422` with `top_k: 21` or an over-limit query. Filter to a
+colleague's private or deleted document ID and expect an empty result.
+
+For a synthetic document, use the existing [database review connection](#verify-database-authorization)
+to compare a returned `document_version_id` with the active pointer. Replace the
+UUID below with the returned `document_id`. Expect the active version to be
+`READY` and `deleted_at` to be null. After a successful reindex, the next search
+should return the new active version. After a failed reindex, it should still
+return the previous active version.
+
+```sql
+SELECT d.active_version_id, d.deleted_at, v.status
+FROM knowledge.documents AS d
+JOIN knowledge.document_versions AS v
+  ON (v.tenant_id, v.document_id, v.id) = (d.tenant_id, d.id, d.active_version_id)
+WHERE d.id = '00000000-0000-0000-0000-000000000000';
+```
+
+For the disposable offline smoke, stage copies of the approved files and create
+the negative fixtures in a temporary directory. The harness mounts it read-only
+and isolates inference from external networks.
+
+```powershell
+$root = Join-Path $env:TEMP ('contextops-search-' + [guid]::NewGuid())
+foreach ($name in 'bge','minilm','tokenizer-only','missing','corrupt') {
+    New-Item -ItemType Directory -Path (Join-Path $root $name) -Force | Out-Null
+}
+Copy-Item "$bge\config.json", "$bge\tokenizer.json", "$bge\model.safetensors" "$root\bge"
+Copy-Item "$minilm\config.json", "$minilm\tokenizer.json", "$minilm\model.safetensors" "$root\minilm"
+Copy-Item "$bge\tokenizer.json" "$root\tokenizer-only"
+Copy-Item "$bge\tokenizer.json" "$root\corrupt"
+Set-Content "$root\corrupt\model.safetensors" 'invalid smoke fixture'
+./tests/integration/verify_database_transactions.ps1 -SearchModels $root
+```
+
+Expect the forklift chunk to rank first, one load per model, keyword-only
+evidence with both degradation warnings in the missing-model fixture, and
+startup rejection for a missing BGE tokenizer or corrupt artifacts from either
+model. The harness reports
+startup duration, repeated warm HTTP latency, and container peak memory.
+
 ### Verify bounded evidence assembly
 
 With the approved BGE tokenizer provisioned at `$root/bge/tokenizer.json`, run

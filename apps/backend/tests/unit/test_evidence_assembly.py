@@ -26,6 +26,7 @@ from contextops.modules.retrieval.evidence import (
     EvidenceLimits,
 )
 from contextops.modules.retrieval.hybrid import RetrievalUnavailable
+from contextops.modules.retrieval.search import KnowledgeSearch
 from contextops.shared.database import AuthorizationContext
 
 CALLER = AuthorizationContext(uuid4(), uuid4())
@@ -82,6 +83,22 @@ def adapters(chunks, rows=()):
     return Mock(neighbors=AsyncMock(return_value=rows)), Mock(
         current=AsyncMock(return_value={item.chunk_id: item for item in chunks})
     )
+
+
+@pytest.mark.anyio
+async def test_search_applies_evidence_budget_below_requested_top_k():
+    first = chunk(1, content="a" * 2_000)
+    second = chunk(2, section="Tools", content="b" * 2_000)
+    neighbors, current = adapters((first, second))
+    retrieval = Mock(execute=AsyncMock(return_value=ranked(first, second)))
+    search = KnowledgeSearch(
+        retrieval, neighbors, current, Characters(), reranker_enabled=False
+    )
+
+    result = await search.execute(QUERY, CALLER, top_k=2)
+
+    assert [item.chunk for item in result.items] == [first]
+    assert result.estimated_tokens <= 4_000
 
 
 @pytest.mark.anyio

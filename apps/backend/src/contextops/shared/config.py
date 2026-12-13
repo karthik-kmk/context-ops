@@ -68,6 +68,31 @@ class Settings(ServiceSettings):
     auth_csrf_secret: SecretStr | None = Field(default=None, repr=False)
     auth_allowed_origins: list[str] = Field(default_factory=list)
     auth_allow_insecure_cookie: bool = False
+    retrieval_enabled: bool = False
+    retrieval_bge_models_root: Path | None = None
+    retrieval_rerank_enabled: bool = False
+    retrieval_minilm_models_root: Path | None = None
+    retrieval_warmup_timeout_seconds: Annotated[float, Field(ge=1, le=120)] = 60.0
+
+    @model_validator(mode="after")
+    def validate_retrieval(self) -> "Settings":
+        if self.retrieval_rerank_enabled and not self.retrieval_enabled:
+            raise ValueError("Reranking requires retrieval to be enabled")
+        if self.retrieval_enabled:
+            if (
+                self.postgres_password is None
+                or self.auth_tenant_slug is None
+                or self.valkey_host is None
+            ):
+                raise ValueError(
+                    "Retrieval requires PostgreSQL, authentication and Valkey"
+                )
+            roots = [self.retrieval_bge_models_root]
+            if self.retrieval_rerank_enabled:
+                roots.append(self.retrieval_minilm_models_root)
+            if any(root is None or not root.is_absolute() for root in roots):
+                raise ValueError("Retrieval model directories must be absolute")
+        return self
 
     @model_validator(mode="after")
     def validate_auth(self) -> "Settings":

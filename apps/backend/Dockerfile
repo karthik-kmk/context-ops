@@ -38,6 +38,10 @@ ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 RUN install -d -o contextops -g contextops -m 0700 /var/lib/contextops/documents
 USER contextops
 
+FROM ingestion-runtime AS retrieval-runtime
+EXPOSE 8000
+CMD ["uvicorn", "contextops.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"]
+
 FROM base AS runtime
 COPY --from=runtime-build /app/.venv /app/.venv
 RUN install -d -o contextops -g contextops -m 0700 /var/lib/contextops/documents

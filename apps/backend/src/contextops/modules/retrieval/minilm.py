@@ -134,16 +134,22 @@ def _load_backend(directory: Path, threads: int) -> _Backend:
     if sys.platform != "linux" or not os.statvfs(directory).f_flag & os.ST_RDONLY:
         raise RerankerIntegrityError("MiniLM artifacts require a read-only Linux mount")
     config_bytes = b""
+    missing: FileNotFoundError | None = None
     for name, (size, digest) in _ARTIFACTS.items():
-        with (directory / name).open("rb") as artifact:
-            if (
-                os.fstat(artifact.fileno()).st_size != size
-                or file_digest(artifact, "sha256").hexdigest() != digest
-            ):
-                raise RerankerIntegrityError("MiniLM artifact checksum mismatch")
-            if name == "config.json":
-                artifact.seek(0)
-                config_bytes = artifact.read(size)
+        try:
+            with (directory / name).open("rb") as artifact:
+                if (
+                    os.fstat(artifact.fileno()).st_size != size
+                    or file_digest(artifact, "sha256").hexdigest() != digest
+                ):
+                    raise RerankerIntegrityError("MiniLM artifact checksum mismatch")
+                if name == "config.json":
+                    artifact.seek(0)
+                    config_bytes = artifact.read(size)
+        except FileNotFoundError as exc:
+            missing = exc
+    if missing is not None:
+        raise missing
     torch = import_module("torch")
     transformers = import_module("transformers")
     tokenizer = import_module("tokenizers").Tokenizer.from_file(
@@ -200,6 +206,10 @@ class MiniLMReranker:
         await self.score(
             "Local model warm-up", (RerankPassage("", "Synthetic warm-up passage"),)
         )
+
+    async def wait_idle(self) -> None:
+        async with self._slot:
+            pass
 
     async def score(
         self, query: str, passages: tuple[RerankPassage, ...]

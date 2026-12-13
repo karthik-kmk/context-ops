@@ -14,6 +14,7 @@ from contextops.bootstrap.health import (
     ReadinessProbes,
     open_readiness_probes,
 )
+from contextops.bootstrap.retrieval import open_knowledge_search
 from contextops.modules.documents.lifecycle import DocumentLifecycle
 from contextops.modules.documents.lifecycle_api import DocumentHttp
 from contextops.modules.documents.lifecycle_api import (
@@ -41,6 +42,8 @@ from contextops.modules.identity.employees_api import EmployeeHttp
 from contextops.modules.identity.employees_api import router as employee_router
 from contextops.modules.identity.employees_postgres import PostgresEmployeeStore
 from contextops.modules.identity.password_hashing import Argon2idPasswordHasher
+from contextops.modules.retrieval.search_api import SearchHttp
+from contextops.modules.retrieval.search_api import router as search_router
 from contextops.shared.config import Settings
 from contextops.shared.database import (
     UnitOfWork,
@@ -58,6 +61,7 @@ class LifespanState(TypedDict):
     document_storage: DocumentStorage | None
     document_upload_http: DocumentUploadHttp | None
     document_http: DocumentHttp | None
+    search_http: SearchHttp | None
 
 
 def create_app(
@@ -88,6 +92,7 @@ def create_app(
             employee_http = None
             document_upload_http = None
             document_http = None
+            search_http = None
             slug, secret = settings.auth_tenant_slug, settings.auth_csrf_secret
             if unit_of_work is not None and slug is not None and secret is not None:
                 valkey = None
@@ -124,6 +129,18 @@ def create_app(
                     EmployeeCursor(key),
                     ValkeyEmployeeLimiter(valkey, key),
                 )
+                if settings.retrieval_enabled:
+                    search_http = SearchHttp(
+                        await open_knowledge_search(settings, unit_of_work, resources),
+                        ValkeyUserLimiter(
+                            valkey,
+                            key,
+                            namespace="knowledge-search",
+                            limit=30,
+                            unavailable_code="RETRIEVAL_UNAVAILABLE",
+                            unavailable_detail="Knowledge retrieval is temporarily unavailable.",
+                        ),
+                    )
                 if document_storage is not None:
                     document_upload_http = DocumentUploadHttp(
                         UploadDocument(
@@ -146,6 +163,7 @@ def create_app(
                 "document_storage": document_storage,
                 "document_upload_http": document_upload_http,
                 "document_http": document_http,
+                "search_http": search_http,
             }
 
     app = FastAPI(title="ContextOps API", version="0.1.0", lifespan=lifespan)
@@ -167,6 +185,7 @@ def create_app(
     app.include_router(employee_router)
     app.include_router(document_router)
     app.include_router(document_lifecycle_router)
+    app.include_router(search_router)
 
     @app.exception_handler(AuthError)
     async def auth_error(_: Request, error: AuthError) -> Response:

@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from collections.abc import Callable, Sequence
+from functools import partial
 from hashlib import file_digest, sha256
 from importlib import import_module
 from math import hypot, isfinite
@@ -64,27 +65,45 @@ class ModelIntegrityError(ValueError):
     pass
 
 
+def _verify_file(path: Path, size: int, expected: str) -> None:
+    with path.open("rb") as file:
+        if (
+            os.fstat(file.fileno()).st_size != size
+            or file_digest(file, "sha256").hexdigest() != expected
+        ):
+            raise ModelIntegrityError("Model artifact checksum mismatch")
+
+
+def verify_bge_tokenizer(path: Path) -> None:
+    _verify_file(path, 711_396, _TOKENIZER_SHA256)
+
+
 def verify_bge_artifacts(directory: Path) -> bytes:
-    with (directory / "config.json").open("rb") as file:
-        config_bytes = file.read(744)
-    if sha256(config_bytes).hexdigest() != _CONFIG_SHA256:
-        raise ModelIntegrityError("Model configuration checksum mismatch")
-    for filename, size, expected in (
-        ("tokenizer.json", 711_396, _TOKENIZER_SHA256),
-        ("model.safetensors", 133_466_304, _WEIGHTS_SHA256),
-    ):
-        with (directory / filename).open("rb") as file:
-            if (
-                os.fstat(file.fileno()).st_size != size
-                or file_digest(file, "sha256").hexdigest() != expected
-            ):
-                raise ModelIntegrityError("Model artifact checksum mismatch")
+    missing: FileNotFoundError | None = None
+    config_bytes = b""
+    try:
+        with (directory / "config.json").open("rb") as file:
+            config_bytes = file.read(744)
+        if sha256(config_bytes).hexdigest() != _CONFIG_SHA256:
+            raise ModelIntegrityError("Model configuration checksum mismatch")
+    except FileNotFoundError as exc:
+        missing = exc
+    verify_bge_tokenizer(directory / "tokenizer.json")
+    try:
+        _verify_file(directory / "model.safetensors", 133_466_304, _WEIGHTS_SHA256)
+    except FileNotFoundError as exc:
+        missing = exc
+    if missing is not None:
+        raise missing
     return config_bytes
 
 
-def _load_backend(directory: Path, threads: int) -> _Backend:
+def _load_backend(
+    directory: Path, threads: int, *, tokenizer: BgeTokenizer | None = None
+) -> _Backend:
     config_bytes = verify_bge_artifacts(directory)
-    tokenizer = BgeTokenizer(directory / "tokenizer.json")
+    if tokenizer is None:
+        tokenizer = BgeTokenizer(directory / "tokenizer.json")
     torch = import_module("torch")
     transformers = import_module("transformers")
     torch.set_num_threads(threads)
@@ -117,7 +136,8 @@ class BgeEmbedding:
         *,
         batch_size: int = 8,
         cpu_threads: int = 2,
-        loader: Callable[[Path, int], _Backend] = _load_backend,
+        loader: Callable[[Path, int], _Backend] | None = None,
+        tokenizer: BgeTokenizer | None = None,
     ) -> None:
         if type(batch_size) is not int or not 1 <= batch_size <= 16:
             raise ValueError("Embedding batch size must be between 1 and 16")
@@ -126,7 +146,7 @@ class BgeEmbedding:
         self._directory = directory
         self._batch_size = batch_size
         self._cpu_threads = cpu_threads
-        self._loader = loader
+        self._loader = loader or partial(_load_backend, tokenizer=tokenizer)
         self._backend: _Backend | None = None
         self._pid: int | None = None
         self._slot = asyncio.Lock()
@@ -134,6 +154,10 @@ class BgeEmbedding:
     @property
     def identity(self) -> EmbeddingModel:
         return BGE_MODEL
+
+    async def wait_idle(self) -> None:
+        async with self._slot:
+            pass
 
     async def embed_documents(
         self, inputs: Sequence[str]

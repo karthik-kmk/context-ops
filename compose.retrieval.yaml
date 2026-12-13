@@ -1,0 +1,28 @@
+services:
+  backend:
+    build:
+      target: retrieval-runtime
+    cpus: 2
+    mem_limit: 4g
+    depends_on:
+      valkey:
+        condition: service_healthy
+    environment:
+      RETRIEVAL_ENABLED: "true"
+      RETRIEVAL_BGE_MODELS_ROOT: /retrieval/bge
+      RETRIEVAL_RERANK_ENABLED: ${RETRIEVAL_RERANK_ENABLED:-false}
+      RETRIEVAL_MINILM_MODELS_ROOT: /retrieval/minilm
+      RETRIEVAL_WARMUP_TIMEOUT_SECONDS: ${RETRIEVAL_WARMUP_TIMEOUT_SECONDS:-60}
+    volumes:
+      - type: bind
+        source: ${RETRIEVAL_BGE_MODELS_HOST:?Set RETRIEVAL_BGE_MODELS_HOST}
+        target: /retrieval/bge
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RETRIEVAL_MINILM_MODELS_HOST:-./apps/backend}
+        target: /retrieval/minilm
+        read_only: true
+        bind:
+          create_host_path: false

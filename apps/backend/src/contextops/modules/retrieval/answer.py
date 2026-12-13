@@ -144,6 +144,7 @@ class AnswerQuestion:
             raise RetrievalAccessDenied("Verified caller required")
         try:
             async with asyncio.timeout(self._timeout):
+                self._builder.encode_question(query.text)
                 result = await self._search.execute(query, context, top_k=top_k)
                 prompt = self._builder.build(query.text, result)
                 if isinstance(prompt, NoEvidence):

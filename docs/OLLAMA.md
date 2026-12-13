@@ -55,3 +55,20 @@ Expect two validated ok=True results with elapsed seconds and a streamed greetin
 Only label the first run cold if the model was unloaded beforehand.
 Check processor and memory in ollama ps. An absent model should raise LLMError
 during startup without a pull or fallback. No database is needed.
+
+## Stateless Ask
+
+With the retrieval Compose overlay running, the backend defaults to
+`http://host.docker.internal:11434`. Configure OLLAMA_BASE_URL, LLM_MODEL,
+LLM_CONCURRENCY and LLM_TIMEOUT_SECONDS on the backend as needed.
+The first request with selected evidence checks Ollama. Health and Search
+do not require it. Ask allows 10 calls per minute within the employee limit.
+
+Include the exact Swagger origin in AUTH_ALLOWED_ORIGINS. In Swagger call
+GET /api/v1/auth/csrf, supply its token as X-CSRF-Token on login, then
+fetch a fresh token and send it on POST /api/v1/knowledge/ask. Use a known document topic,
+for example `{"question":"What checks are required?","filters":{"visibility":"COMPANY"}}`.
+Expect 200 with numbered source citations for supported claims. Check an
+unrelated question for INSUFFICIENT_EVIDENCE and empty citations. A blank
+question returns 422. With evidence but Ollama offline, expect 503
+LLM_UNAVAILABLE while /knowledge/search still works.

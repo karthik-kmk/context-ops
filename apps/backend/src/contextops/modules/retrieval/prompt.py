@@ -132,13 +132,9 @@ class PromptBuilder:
     def _build(
         self, question: str, items: tuple[EvidenceItem, ...], prefix: str
     ) -> KnowledgePrompt | NoEvidence:
-        if not question.strip():
-            raise ValueError("Empty question")
-        encoded = _escape(_json(question))
+        encoded = self.encode_question(question)
         count = self._counter.count
         budget = self._budget
-        if count(encoded[1:-1]) > budget.question:
-            raise QuestionTooLong("Question exceeds generation allowance")
         if not items:
             return NoEvidence("empty")
         # Retrieval places anchors before neighbors. Drop only a suffix.
@@ -166,3 +162,13 @@ class PromptBuilder:
                     total,
                 )
         return NoEvidence("trimmed")
+
+    def encode_question(self, question: str) -> str:
+        if not question.strip():
+            raise ValueError("Empty question")
+        encoded = _escape(_json(question))
+        count = self._counter.count
+        budget = self._budget
+        if count(encoded[1:-1]) > budget.question:
+            raise QuestionTooLong("Question exceeds generation allowance")
+        return encoded

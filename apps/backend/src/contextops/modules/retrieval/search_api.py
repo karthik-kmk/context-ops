@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from contextops.modules.identity.auth import AuthContext, AuthError
 from contextops.modules.identity.auth_api import (
+    AuthHttp,
     AuthRoute,
     Http,
     Problem,
@@ -78,7 +79,7 @@ class SearchResponse(BaseModel):
     warnings: tuple[RetrievalWarning, ...]
 
 
-def _unavailable() -> AuthError:
+def retrieval_unavailable() -> AuthError:
     return AuthError(
         503, "RETRIEVAL_UNAVAILABLE", "Knowledge retrieval is temporarily unavailable."
     )
@@ -91,6 +92,9 @@ def _invalid() -> AuthError:
 
 
 class SearchRoute(AuthRoute):
+    timeout_code = "RETRIEVAL_TIMEOUT"
+    timeout_detail = "Knowledge retrieval timed out."
+
     def get_route_handler(
         self,
     ) -> Callable[[Request], Coroutine[object, object, Response]]:
@@ -101,11 +105,7 @@ class SearchRoute(AuthRoute):
                 async with asyncio.timeout(SEARCH_DEADLINE_SECONDS):
                     return await handler(request)
             except TimeoutError:
-                return problem(
-                    AuthError(
-                        504, "RETRIEVAL_TIMEOUT", "Knowledge retrieval timed out."
-                    )
-                )
+                return problem(AuthError(504, self.timeout_code, self.timeout_detail))
 
         return handle
 
@@ -119,14 +119,14 @@ class SearchHttp:
 def search_http(request: Request) -> SearchHttp:
     runtime: SearchHttp | None = request.state.search_http
     if runtime is None:
-        raise _unavailable()
+        raise retrieval_unavailable()
     return runtime
 
 
 router = APIRouter(
     prefix="/api/v1/knowledge", tags=["knowledge"], route_class=SearchRoute
 )
-_PROBLEM_RESPONSES: dict[int | str, dict[str, Any]] = {
+SEARCH_PROBLEM_RESPONSES: dict[int | str, dict[str, Any]] = {
     status: {
         "content": {"application/problem+json": {"schema": Problem.model_json_schema()}}
     }
@@ -134,7 +134,7 @@ _PROBLEM_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
-@router.post("/search", responses=_PROBLEM_RESPONSES)
+@router.post("/search", responses=SEARCH_PROBLEM_RESPONSES)
 async def search(
     request: Request,
     body: SearchRequest,
@@ -167,16 +167,9 @@ async def search(
             403, "FORBIDDEN", "Knowledge retrieval is not authorized."
         ) from None
     except RetrievalUnavailable:
-        raise _unavailable() from None
+        raise retrieval_unavailable() from None
 
-    current = (await auth_profile(request, auth)).context
-    current.require_password_changed()
-    if (current.tenant_id, current.user_id, current.session_id) != (
-        actor.tenant_id,
-        actor.user_id,
-        actor.session_id,
-    ):
-        raise AuthError(403, "FORBIDDEN", "Knowledge retrieval is not authorized.")
+    await recheck_session(request, auth, actor)
     hits = []
     for rank, item in enumerate(result.items, 1):
         chunk, signals = item.chunk, item.ranking
@@ -209,3 +202,14 @@ async def search(
         reranked=result.reranked,
         warnings=result.warnings,
     )
+
+
+async def recheck_session(request: Request, auth: AuthHttp, actor: AuthContext) -> None:
+    current = (await auth_profile(request, auth)).context
+    current.require_password_changed()
+    if (current.tenant_id, current.user_id, current.session_id) != (
+        actor.tenant_id,
+        actor.user_id,
+        actor.session_id,
+    ):
+        raise AuthError(403, "FORBIDDEN", "Knowledge retrieval is not authorized.")

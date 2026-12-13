@@ -292,7 +292,7 @@ try {
         Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_EVIDENCE_TOKENIZER=/models/bge/tokenizer.json backend-dev pytest -s tests/integration/test_evidence_assembly_pg.py tests/unit/test_evidence_assembly.py
     }
     if ($SearchModels) {
-        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_SEARCH_MODELS=/models backend-dev pytest -s tests/integration/test_search_api.py tests/unit/test_knowledge_search.py tests/unit/test_evidence_assembly.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_SEARCH_MODELS=/models backend-dev pytest -s tests/integration/test_search_api.py tests/integration/test_knowledge_ask_pg.py tests/unit/test_knowledge_search.py tests/unit/test_evidence_assembly.py
     }
     if ($RetrievalImage) {
         foreach ($expected in 'reranked', 'fallback') {

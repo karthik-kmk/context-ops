@@ -8,6 +8,11 @@ services:
       valkey:
         condition: service_healthy
     environment:
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_MODEL: ${LLM_MODEL:-qwen3:4b}
+      LLM_CONCURRENCY: ${LLM_CONCURRENCY:-1}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-90}
       RETRIEVAL_ENABLED: "true"
       RETRIEVAL_BGE_MODELS_ROOT: /retrieval/bge
       RETRIEVAL_RERANK_ENABLED: ${RETRIEVAL_RERANK_ENABLED:-false}

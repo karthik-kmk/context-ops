@@ -12,10 +12,18 @@ param(
     [string]$RerankerModels,
     [string]$EvidenceModels,
     [string]$SearchModels,
+    [switch]$RetrievalEvaluation,
+    [string]$RetrievalImage,
     [switch]$KeywordVerification
 )
 
 $ErrorActionPreference = 'Stop'
+if (($RetrievalEvaluation -or $RetrievalImage) -and -not $SearchModels) {
+    throw 'Retrieval evaluation and deployment verification require -SearchModels'
+}
+if ($RetrievalImage -and $RetrievalImage -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$') {
+    throw 'Invalid retrieval image reference'
+}
 
 $project = 'contextops-transactions-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
 $override = @'
@@ -75,6 +83,32 @@ if ($IngestionModels -or $RetrievalModels -or $HybridModels -or $RerankerModels 
       TRANSFORMERS_OFFLINE: "1"
 "@
     $override = $override.Replace($originalService, $modelService)
+    if ($RetrievalImage) {
+        $deployment = @"
+  backend:
+    image: '$RetrievalImage'
+    build: !reset null
+    ports: !reset []
+    cpus: 2
+    mem_limit: 4g
+    environment:
+      CONTEXTOPS_ENV: local
+      AUTH_TENANT_SLUG: security-a
+      AUTH_CSRF_SECRET: $([guid]::NewGuid().ToString('N'))$([guid]::NewGuid().ToString('N'))
+      AUTH_ALLOWED_ORIGINS: '["http://backend:8000"]'
+      AUTH_ALLOW_INSECURE_COOKIE: "true"
+      RETRIEVAL_ENABLED: "true"
+      RETRIEVAL_BGE_MODELS_ROOT: /models/bge
+      RETRIEVAL_RERANK_ENABLED: "true"
+      RETRIEVAL_MINILM_MODELS_ROOT: /models/minilm
+    volumes:
+      - type: bind
+        source: '$($modelPath.Replace("'", "''"))'
+        target: /models
+        read_only: true
+"@
+        $override = $override -replace '(?m)^  backend:\r?\n    ports: !reset \[\]', $deployment
+    }
 }
 
 if ($DeliveryVerification) { $WorkerVerification = $true }
@@ -239,6 +273,9 @@ try {
     if ($DeliveryVerification) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_DELIVERY_INTEGRATION=1 backend-dev pytest --durations=8 tests/integration/test_ingestion_delivery.py tests/integration/test_ingestion_activation.py
     }
+    if ($IngestionModels) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_DOC_PARSER_MODELS=/models/docling backend-dev pytest -s tests/unit/test_docling_parser.py
+    }
     if ($RetrievalModels) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_RETRIEVAL_MODEL_DIR=/models/bge backend-dev pytest -s tests/integration/test_vector_retrieval_pg.py
     }
@@ -256,6 +293,61 @@ try {
     }
     if ($SearchModels) {
         Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_SEARCH_MODELS=/models backend-dev pytest -s tests/integration/test_search_api.py tests/unit/test_knowledge_search.py tests/unit/test_evidence_assembly.py
+    }
+    if ($RetrievalImage) {
+        foreach ($expected in 'reranked', 'fallback') {
+            if ($expected -eq 'fallback') {
+                $override = $override.Replace('RETRIEVAL_MINILM_MODELS_ROOT: /models/minilm', 'RETRIEVAL_MINILM_MODELS_ROOT: /models/missing')
+            }
+            Invoke-TransactionCompose up -d --no-build --no-deps --wait --wait-timeout 90 backend
+            Invoke-TransactionCompose --profile dev run --rm --no-deps -e "CONTEXTOPS_DEPLOYMENT_EXPECTED=$expected" backend-dev pytest -s tests/integration/test_retrieval_deployment.py
+            $backendId = Invoke-TransactionCompose ps -q backend
+            Invoke-TransactionCompose stop -t 15 backend
+            $exit = docker inspect --format '{{.State.ExitCode}}' $backendId
+            if ($LASTEXITCODE -ne 0 -or $exit -notin @('0', '143')) {
+                throw 'Retrieval deployment did not shut down cleanly'
+            }
+            $shutdownLog = (Invoke-TransactionCompose logs --no-color backend) -join "`n"
+            if ($shutdownLog -notmatch 'Application shutdown complete') {
+                throw 'Retrieval deployment did not complete application shutdown'
+            }
+        }
+        $artifactProbe = @'
+import asyncio
+from contextops.main import app
+from contextops.shared.embedding import EmbeddingError, EmbeddingErrorCode
+
+async def verify():
+    try:
+        async with app.router.lifespan_context(app):
+            raise AssertionError('Deployment started with corrupt artifacts')
+    except EmbeddingError as error:
+        assert error.code is EmbeddingErrorCode.MODEL_INTEGRITY_FAILED
+    print('Deployment rejected corrupt artifacts')
+
+asyncio.run(verify())
+'@
+        Invoke-TransactionCompose run --rm --no-deps -e RETRIEVAL_BGE_MODELS_ROOT=/models/corrupt backend python -c $artifactProbe
+    }
+    if ($RetrievalEvaluation -or $RetrievalImage) {
+        $modelTests = @(
+            'tests/integration/test_vector_retrieval_pg.py'
+            'tests/integration/test_hybrid_retrieval_pg.py'
+            'tests/integration/test_reranked_retrieval_pg.py'
+            'tests/integration/test_evidence_assembly_pg.py'
+            'tests/unit/test_bge_embedding.py'
+            'tests/unit/test_chunking.py'
+            'tests/unit/test_minilm_reranker.py'
+        )
+        Invoke-TransactionCompose --profile dev run --rm --no-deps `
+            -e CONTEXTOPS_RETRIEVAL_MODEL_DIR=/models/bge -e CONTEXTOPS_HYBRID_MODEL_DIR=/models/bge `
+            -e CONTEXTOPS_EVIDENCE_TOKENIZER=/models/bge/tokenizer.json -e CONTEXTOPS_BGE_TOKENIZER=/models/bge/tokenizer.json `
+            -e CONTEXTOPS_BGE_MODEL_DIR=/models/bge -e CONTEXTOPS_MINILM_DIR=/models/minilm `
+            -e CONTEXTOPS_MINILM_BAD_DIR=/models/corrupt backend-dev pytest -s @modelTests
+    }
+    if ($RetrievalEvaluation) {
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_EVALUATION_MODELS=/models backend-dev pytest -s --log-level=WARNING tests/integration/test_retrieval_evaluation.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_BENCHMARK_MODELS=/models backend-dev pytest -s --log-level=WARNING tests/integration/test_retrieval_benchmark.py
     }
     Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest
     if (($RetrievalModels -or $KeywordVerification -or $HybridModels -or $RerankerModels -or $EvidenceModels -or $SearchModels) -and -not $WorkerVerification) {

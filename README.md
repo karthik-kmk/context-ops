@@ -791,8 +791,39 @@ Set-Content "$root\corrupt\model.safetensors" 'invalid smoke fixture'
 Expect the forklift chunk to rank first, one load per model, keyword-only
 evidence with both degradation warnings in the missing-model fixture, and
 startup rejection for a missing BGE tokenizer or corrupt artifacts from either
-model. The harness reports
-startup duration, repeated warm HTTP latency, and container peak memory.
+model. The harness reports startup duration, repeated warm HTTP latency, and
+container peak memory. During operator review with synthetic data, verify the
+optional reranker fallback by using the empty directory from the fixture above.
+
+```powershell
+$env:RETRIEVAL_RERANK_ENABLED = 'true'
+$env:RETRIEVAL_MINILM_MODELS_HOST = (Join-Path $root 'missing')
+docker compose -f compose.yaml -f compose.retrieval.yaml up -d --force-recreate backend
+# Repeat the authenticated search in Swagger.
+$env:RETRIEVAL_MINILM_MODELS_HOST = $minilm
+docker compose -f compose.yaml -f compose.retrieval.yaml up -d --force-recreate backend
+```
+
+While the empty directory is mounted, expect a successful hybrid search with
+`reranked: false` and `RERANKER_UNAVAILABLE`. After restoring the approved
+MiniLM files, expect reranking with no reranker warning.
+
+### Reproduce the Stage 06 retrieval evaluation
+
+Reuse the read-only fixture root from the preceding smoke instructions. The
+following runs a cold build of the actual retrieval target, then exercises the
+deployment image and benchmarks the API on a disposable internal network. Run
+the benchmark without competing inference workloads.
+
+```powershell
+docker compose -p contextops-stage0607-build -f compose.yaml -f compose.retrieval.yaml build --no-cache backend
+./tests/integration/verify_database_transactions.ps1 -SearchModels $root -RetrievalEvaluation -RetrievalImage 'contextops-stage0607-build-backend:latest'
+./tests/integration/verify_database_transactions.ps1 -SecurityOnly -UpgradeFrom014
+docker image rm 'contextops-stage0607-build-backend:latest'
+```
+
+The [Stage 06 evaluation report](docs/RETRIEVAL_EVALUATION.md) describes the
+judgments, metrics, query plans, and limits of the measurements.
 
 ### Verify bounded evidence assembly
 

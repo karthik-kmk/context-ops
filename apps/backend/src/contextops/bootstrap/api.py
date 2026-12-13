@@ -14,8 +14,11 @@ from contextops.bootstrap.health import (
     ReadinessProbes,
     open_readiness_probes,
 )
-from contextops.bootstrap.llm import LazyLLM
+from contextops.bootstrap.llm import LazyLLM, LLMSettings
 from contextops.bootstrap.retrieval import open_knowledge_search
+from contextops.modules.agent.api import ChatHttp
+from contextops.modules.agent.api import router as chat_router
+from contextops.modules.agent.submission import SubmitMessage
 from contextops.modules.documents.lifecycle import DocumentLifecycle
 from contextops.modules.documents.lifecycle_api import DocumentHttp
 from contextops.modules.documents.lifecycle_api import (
@@ -68,6 +71,7 @@ class LifespanState(TypedDict):
     document_upload_http: DocumentUploadHttp | None
     document_http: DocumentHttp | None
     search_http: SearchHttp | None
+    chat_http: ChatHttp | None
     ask_http: AskHttp | None
 
 
@@ -100,6 +104,7 @@ def create_app(
             document_upload_http = None
             document_http = None
             search_http = None
+            chat_http = None
             ask_http = None
             slug, secret = settings.auth_tenant_slug, settings.auth_csrf_secret
             if unit_of_work is not None and slug is not None and secret is not None:
@@ -114,6 +119,21 @@ def create_app(
                     )
                     resources.push_async_callback(valkey.aclose)
                 key = secret.get_secret_value().encode()
+                llm = LLMSettings()
+                chat_http = ChatHttp(
+                    unit_of_work,
+                    key,
+                    ValkeyEmployeeLimiter(valkey, key),
+                    ValkeyUserLimiter(
+                        valkey,
+                        key,
+                        namespace="chat",
+                        limit=10,
+                        unavailable_code="CHAT_UNAVAILABLE",
+                        unavailable_detail="Chat is temporarily unavailable.",
+                    ),
+                    SubmitMessage(unit_of_work, key, llm.llm_provider, llm.llm_model),
+                )
                 document_http = DocumentHttp(
                     unit_of_work, key, DocumentLifecycle(unit_of_work, document_storage)
                 )
@@ -196,6 +216,7 @@ def create_app(
                 "document_upload_http": document_upload_http,
                 "document_http": document_http,
                 "search_http": search_http,
+                "chat_http": chat_http,
                 "ask_http": ask_http,
             }
 
@@ -219,6 +240,7 @@ def create_app(
     app.include_router(document_router)
     app.include_router(document_lifecycle_router)
     app.include_router(search_router)
+    app.include_router(chat_router)
     app.include_router(ask_router)
 
     @app.exception_handler(AuthError)

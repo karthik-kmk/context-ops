@@ -46,3 +46,29 @@ WHERE c.user_id = '<original employee UUID>' AND c.provider='GMAIL';
 
 For disposable verification without Google credentials run
 `powershell.exe -NoProfile -File tests/integration/verify_database_transactions.ps1 -GmailVerification` from the repository root.
+
+## Refresh and disconnect
+
+With Gmail configured, sign in and run the following from the allowed frontend origin. Expect one Gmail item with status `NOT_CONNECTED` before consent or `CONNECTED` after consent. No credential fields should appear. Keep private mailbox metadata out of shared logs.
+
+```js
+const api = "http://localhost:8000/api/v1";
+const credentials = "include";
+const integrations = () => fetch(api + "/integrations", {credentials}).then(r => r.json());
+(await integrations()).items.map(item => item.status)
+```
+
+Status reads do not contact Google. The backend calls `TokenProvider.access(owner)` with verified identity. It refreshes at 60 seconds remaining or less. Inspect `credential_version`, `last_refreshed_at` and `access_token_expires_at` in the owner transaction before and after a token request. Expect one increment for concurrent callers, with the same connection version. The disposable harness exercises expiry without exposing a token endpoint. Real mailbox reads are deferred. A transient failure permits a subsequent retry. After `invalid_grant`, expect `REAUTH_REQUIRED` until fresh consent.
+
+To disconnect the controlled account, run the following only when ready to revoke its Google authorization.
+
+```js
+const csrf = await fetch(api + "/auth/csrf", {credentials}).then(r => r.json());
+(await fetch(api + "/integrations/gmail", {
+  method: "DELETE", credentials, headers: {"X-CSRF-Token": csrf.csrf_token}
+})).status
+```
+
+Expect 204, including on repeat, and `DISCONNECTED` from the status check. The credential join above should now return zero rows. The connection version advances once. Earlier callbacks fail and internal token requests report `GMAIL_NOT_CONNECTED`. The old version invalidates pending grants and undispatched actions. Consumed grant records remain for replay protection. Worker-owned attempts keep their history. Already dispatched or uncertain actions cannot be recalled.
+
+Valkey serializes consent and revocation for one employee separately from refresh. Locks expire after 60 seconds with a bounded acquisition wait. The backend renews ownership before revoking. The local transaction commits first. A 204 confirms local removal only. Network failure, loss of lock ownership or a process interruption may leave Google authorization active. [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) can also take time to propagate. An already delegated request may finish and a delayed revocation can affect fresh consent. Check the Google account's third-party access settings if revocation is uncertain. Reconnect if necessary. There is no deferred retry against a newer connection.

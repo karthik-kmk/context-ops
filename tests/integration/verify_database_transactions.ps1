@@ -232,8 +232,8 @@ try {
     if ($GmailVerification) {
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
         Invoke-TransactionCompose --profile dev build backend-dev
-        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev pytest -q tests/integration/test_gmail_oauth.py tests/unit/test_google.py
-        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src/contextops/modules/integrations src/contextops/bootstrap/api.py src/contextops/shared/config.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev pytest -q tests/integration/test_gmail_oauth.py tests/integration/test_gmail_lifecycle.py tests/unit/test_google.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps backend-dev mypy src/contextops/modules/integrations src/contextops/modules/actions/invalidation.py src/contextops/bootstrap/api.py src/contextops/shared/config.py
         return
     }
     if ($ChatVerification) {

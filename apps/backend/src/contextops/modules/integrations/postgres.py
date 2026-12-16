@@ -4,11 +4,13 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
+from contextops.modules.actions.invalidation import cancel_undispatched
 from contextops.modules.identity.auth import AuthContext
 from contextops.shared.database import AuthorizationContext, UnitOfWork
 
 from .crypto import Cipher, binding
 from .google import SCOPES, Grant
+from .lifecycle import audit
 
 
 class GmailStore:
@@ -80,7 +82,9 @@ class GmailStore:
         ).split(":")
         return UUID(connection), int(version), verifier
 
-    async def save(self, connection: UUID, version: int, grant: Grant) -> None:
+    async def save(
+        self, connection: UUID, version: int, grant: Grant, state: str
+    ) -> None:
         access, an = self.cipher.seal(
             grant.access, binding(self.owner, connection, "access")
         )
@@ -98,6 +102,7 @@ class GmailStore:
             refresh=refresh,
             rn=rn,
             expires=grant.expires,
+            digest=sha256(state.encode()).digest(),
         )
         async with self.uow.authenticated(self.owner) as db:
             if not await db.scalar(
@@ -109,6 +114,15 @@ class GmailStore:
                 params,
             ):
                 raise ValueError("Expired authorization")
+            if not await db.scalar(
+                text("""
+                SELECT id FROM integrations.oauth_states WHERE state_hash=:digest
+                  AND tenant_id=:tenant AND user_id=:employee AND session_id=:session
+                  AND consumed_at IS NOT NULL FOR SHARE
+            """),
+                params,
+            ):
+                raise ValueError("Authorization invalidated")
             # A first connection races on the unique owner key. Reconnects must
             # still match the exact row and generation observed at initiation.
             statement = (
@@ -129,6 +143,11 @@ class GmailStore:
             )
             if not await db.scalar(text(statement), params):
                 raise ValueError("Stale authorization")
+            if version:
+                await cancel_undispatched(db, connection)
+            await audit(
+                db, connection, "gmail.reconnected" if version else "gmail.connected"
+            )
             await db.execute(
                 text("""
                 INSERT INTO integrations.credentials AS c(connection_id,tenant_id,user_id,

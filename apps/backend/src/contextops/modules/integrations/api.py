@@ -5,9 +5,10 @@ from secrets import token_urlsafe
 from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+from redis.asyncio import Redis
 
 from contextops.modules.identity.auth import AuthContext, AuthError
 from contextops.modules.identity.auth_api import (
@@ -15,16 +16,26 @@ from contextops.modules.identity.auth_api import (
     require_auth,
     require_csrf_header,
 )
+from contextops.modules.identity.auth_security import ValkeyUserLimiter
 from contextops.shared.config import Settings
-from contextops.shared.database import UnitOfWork
+from contextops.shared.database import AuthorizationContext, UnitOfWork
 
 from .crypto import Cipher
 from .google import Google
+from .lifecycle import Connection, disconnect, serialize, status
 from .postgres import GmailStore
+from .tokens import TokenProvider
 
 
 class Gmail:
-    def __init__(self, settings: Settings, uow: UnitOfWork, http: httpx.AsyncClient):
+    def __init__(
+        self,
+        settings: Settings,
+        uow: UnitOfWork,
+        http: httpx.AsyncClient,
+        valkey: Redis | None,
+        key: bytes,
+    ):
         if not (
             settings.gmail_master_key
             and settings.gmail_client_id
@@ -43,6 +54,16 @@ class Gmail:
             settings.auth_allowed_origins[0] + "/integrations?provider=gmail&result="
         )
         self.uow = uow
+        self.valkey = valkey
+        self.tokens = TokenProvider(uow, self.cipher, self.google, valkey)
+        self.limiter = ValkeyUserLimiter(
+            valkey,
+            key,
+            namespace="gmail",
+            limit=60,
+            unavailable_code="GMAIL_UNAVAILABLE",
+            unavailable_detail="Gmail is temporarily unavailable.",
+        )
 
 
 def configured(request: Request) -> Gmail:
@@ -60,23 +81,45 @@ class Authorization(BaseModel):
 Identity = Annotated[AuthContext, Depends(require_auth)]
 Service = Annotated[Gmail, Depends(configured)]
 router = APIRouter(
-    prefix="/api/v1/integrations/gmail", route_class=AuthRoute, tags=["integrations"]
+    prefix="/api/v1/integrations", route_class=AuthRoute, tags=["integrations"]
 )
 
 
-@router.post("/connect", dependencies=[Depends(require_csrf_header)])
+@router.get("")
+async def connections(auth: Identity, gmail: Service) -> dict[str, list[Connection]]:
+    await gmail.limiter.check(auth.tenant_id, auth.user_id)
+    return {
+        "items": [
+            await status(gmail.uow, AuthorizationContext(auth.tenant_id, auth.user_id))
+        ]
+    }
+
+
+@router.delete("/gmail", status_code=204, dependencies=[Depends(require_csrf_header)])
+async def remove(auth: Identity, gmail: Service) -> Response:
+    await gmail.limiter.check(auth.tenant_id, auth.user_id)
+    owner = AuthorizationContext(auth.tenant_id, auth.user_id)
+    async with serialize(gmail.valkey, owner, "lifecycle") as lease:
+        await disconnect(gmail.uow, owner, gmail.cipher, gmail.google, lease)
+    return Response(status_code=204)
+
+
+@router.post("/gmail/connect", dependencies=[Depends(require_csrf_header)])
 async def connect(auth: Identity, gmail: Service) -> Authorization:
+    await gmail.limiter.check(auth.tenant_id, auth.user_id)
     state, verifier = token_urlsafe(32), token_urlsafe(64)
     challenge = (
         urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     )
-    expiry = await GmailStore(gmail.uow, gmail.cipher, auth).begin(state, verifier)
+    store = GmailStore(gmail.uow, gmail.cipher, auth)
+    async with serialize(gmail.valkey, store.owner, "lifecycle"):
+        expiry = await store.begin(state, verifier)
     return Authorization(
         authorization_url=gmail.google.authorize(state, challenge), expires_at=expiry
     )
 
 
-@router.get("/callback", status_code=303, response_class=RedirectResponse)
+@router.get("/gmail/callback", status_code=303, response_class=RedirectResponse)
 async def callback(
     request: Request, auth: Identity, gmail: Service
 ) -> RedirectResponse:
@@ -85,13 +128,15 @@ async def callback(
     store = GmailStore(gmail.uow, gmail.cipher, auth)
     try:
         (state,) = query.getlist("state")
-        connection, version, verifier = await store.consume(state)
-        if "error" not in query:
-            (code,) = query.getlist("code")
-            if code.strip() and len(code) <= 4096:
-                grant = await gmail.google.exchange(code, verifier)
-                await store.save(connection, version, grant)
-                result = "connected"
+        async with serialize(gmail.valkey, store.owner, "lifecycle") as lease:
+            connection, version, verifier = await store.consume(state)
+            if "error" not in query:
+                (code,) = query.getlist("code")
+                if code.strip() and len(code) <= 4096:
+                    grant = await gmail.google.exchange(code, verifier)
+                    await lease.reacquire()
+                    await store.save(connection, version, grant, state)
+                    result = "connected"
     except Exception:
         # Never serialize provider, crypto or database exceptions into a redirect.
         result = "failed"

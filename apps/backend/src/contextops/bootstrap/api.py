@@ -215,11 +215,17 @@ def create_app(
                         ),
                     )
             gmail = None
-            if unit_of_work and settings.gmail_client_id:
+            if unit_of_work and settings.gmail_client_id and auth_http and secret:
                 client = await resources.enter_async_context(
                     httpx.AsyncClient(transport=gmail_transport, trust_env=False)
                 )
-                gmail = Gmail(settings, unit_of_work, client)
+                gmail = Gmail(
+                    settings,
+                    unit_of_work,
+                    client,
+                    valkey,
+                    secret.get_secret_value().encode(),
+                )
             yield {
                 "gmail": gmail,
                 "readiness_probes": probes,

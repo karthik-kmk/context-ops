@@ -35,6 +35,24 @@ class Provider:
         self.release = Event()
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/messages/m1"):
+            if self.mode == "hold-mail":
+                self.started.set()
+                await asyncio.to_thread(self.release.wait, 5)
+            if self.mode == "revoked" or (
+                self.mode == "unauthorized"
+                and request.headers["authorization"] == "Bearer secret-access"
+            ):
+                return httpx.Response(401, text="private")
+            return httpx.Response(
+                200,
+                json={
+                    "id": "m1",
+                    "threadId": "t1",
+                    "internalDate": "1000",
+                    "payload": {"body": {"data": "aGVsbG8"}},
+                },
+            )
         if request.method == "GET":
             return httpx.Response(200, json={"emailAddress": "owner@example.invalid"})
         data = parse_qs(request.content.decode())
@@ -253,3 +271,37 @@ def test_lifecycle() -> None:
             deleting.result()
             callback(connecting.result())
         check("CONNECTED")
+
+        def read(context: AuthorizationContext = owner) -> str:
+            return client.portal.call(service.mail.get_message, context, "m1").body_text
+
+        with pytest.raises(AuthError) as missing:
+            read(AuthorizationContext(other.tenant_id, other.id))
+        assert missing.value.code == "GMAIL_NOT_CONNECTED"
+        fake.mode = "unauthorized"
+        count = len(fake.refreshes)
+        assert read() == "hello" and len(fake.refreshes) == count + 1
+        assert read() == "hello" and len(fake.refreshes) == count + 1
+        for replace in (True, False):
+            fake.mode = "hold-mail"
+            fake.started.clear()
+            fake.release.clear()
+            with ThreadPoolExecutor(1) as pool:
+                stale = pool.submit(read)
+                assert fake.started.wait(3)
+                if replace:
+                    callback(begin())
+                else:
+                    remove()
+                fake.release.set()
+                with pytest.raises(AuthError) as rejected:
+                    stale.result()
+                assert rejected.value.code == (
+                    "GMAIL_REAUTH_REQUIRED" if replace else "GMAIL_NOT_CONNECTED"
+                )
+        callback(begin())
+        fake.mode = "revoked"
+        with pytest.raises(AuthError) as revoked:
+            read()
+        assert revoked.value.code == "GMAIL_REAUTH_REQUIRED"
+        check("REAUTH_REQUIRED")

@@ -21,8 +21,10 @@ from contextops.shared.config import Settings
 from contextops.shared.database import AuthorizationContext, UnitOfWork
 
 from .crypto import Cipher
+from .gmail import GmailGateway
 from .google import Google
 from .lifecycle import Connection, disconnect, serialize, status
+from .mail import MailGatewayPort
 from .postgres import GmailStore
 from .tokens import TokenProvider
 
@@ -56,6 +58,7 @@ class Gmail:
         self.uow = uow
         self.valkey = valkey
         self.tokens = TokenProvider(uow, self.cipher, self.google, valkey)
+        self.mail: MailGatewayPort = GmailGateway(http, self.tokens)
         self.limiter = ValkeyUserLimiter(
             valkey,
             key,

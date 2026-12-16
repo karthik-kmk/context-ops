@@ -20,6 +20,7 @@ class Access:
     connection_id: UUID
     connection_version: int
     token: SecretStr
+    credential_version: int
 
 
 @dataclass(frozen=True, repr=False)
@@ -43,7 +44,9 @@ class TokenProvider:
     google: Google
     valkey: Redis | None
 
-    async def _read(self, owner: AuthorizationContext) -> Snapshot:
+    async def _read(
+        self, owner: AuthorizationContext, rejected: Access | None = None
+    ) -> Snapshot:
         async with self.uow.authenticated(owner) as db:
             # Lock the connection first so credentials are read from a new
             # statement snapshot after any concurrent reconnect has committed.
@@ -60,6 +63,11 @@ class TokenProvider:
                 raise AuthError(409, "GMAIL_NOT_CONNECTED", "Connect Gmail.")
             if connection.status != "CONNECTED":
                 raise reconnect()
+            if rejected and (connection.id, connection.connection_version) != (
+                rejected.connection_id,
+                rejected.connection_version,
+            ):
+                raise reconnect()
             row = (
                 await db.execute(
                     text("""
@@ -73,15 +81,17 @@ class TokenProvider:
             ).first()
             if not row or row.encryption_key_version != 1:
                 raise reconnect()
+            fresh = row.fresh and (
+                rejected is None
+                or row.credential_version != rejected.credential_version
+            )
             return Snapshot(
                 connection.id,
                 connection.connection_version,
                 row.credential_version,
-                row.fresh,
-                row.encrypted_access_token
-                if row.fresh
-                else row.encrypted_refresh_token,
-                row.access_token_nonce if row.fresh else row.refresh_token_nonce,
+                fresh,
+                row.encrypted_access_token if fresh else row.encrypted_refresh_token,
+                row.access_token_nonce if fresh else row.refresh_token_nonce,
             )
 
     def _decrypt(self, owner: AuthorizationContext, row: Snapshot) -> str:
@@ -94,14 +104,27 @@ class TokenProvider:
         except (ValueError, InvalidTag):
             raise reconnect() from None
 
-    async def access(self, owner: AuthorizationContext) -> Access:
-        row = await self._read(owner)
+    async def verify(self, owner: AuthorizationContext, access: Access) -> None:
+        await self._read(owner, access)
+
+    async def revoked(self, owner: AuthorizationContext, access: Access) -> None:
+        row = await self._read(owner, access)
+        if row.credential_version == access.credential_version:
+            await self._persist(owner, row, datetime.now(UTC), None)
+
+    async def access(
+        self, owner: AuthorizationContext, rejected: Access | None = None
+    ) -> Access:
+        row = await self._read(owner, rejected)
         if row.fresh:
             return Access(
-                row.id, row.connection_version, SecretStr(self._decrypt(owner, row))
+                row.id,
+                row.connection_version,
+                SecretStr(self._decrypt(owner, row)),
+                row.credential_version,
             )
         async with serialize(self.valkey, owner, "refresh"):
-            current = await self._read(owner)
+            current = await self._read(owner, rejected)
             if (current.id, current.connection_version) != (
                 row.id,
                 row.connection_version,
@@ -127,6 +150,7 @@ class TokenProvider:
             latest.id,
             latest.connection_version,
             SecretStr(self._decrypt(owner, latest)),
+            latest.credential_version,
         )
 
     async def _persist(

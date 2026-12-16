@@ -1,5 +1,6 @@
 services:
   postgres:
+    networks: [default, gmail]
     image: pgvector/pgvector:0.8.7-pg17-bookworm
     environment:
       POSTGRES_DB: contextops
@@ -43,6 +44,7 @@ services:
       CONTEXTOPS_WORKER_PASSWORD: ${CONTEXTOPS_WORKER_PASSWORD:-}
       CONTEXTOPS_MAINTENANCE_PASSWORD: ${CONTEXTOPS_MAINTENANCE_PASSWORD:-}
       CONTEXTOPS_DISPATCHER_PASSWORD: ${CONTEXTOPS_DISPATCHER_PASSWORD:-}
+      CONTEXTOPS_MCP_PASSWORD: ${CONTEXTOPS_MCP_PASSWORD:-}
     volumes:
       - ./database/bootstrap:/bootstrap:ro
     entrypoint: ["psql", "-X", "-q", "-f", "/bootstrap/provision_roles.sql"]
@@ -60,7 +62,21 @@ services:
     entrypoint: ["/flyway/flyway", "-configFiles=/flyway/conf/contextops.conf"]
     command: ["migrate"]
 
+  gmail-mcp:
+    profiles: ["gmail"]
+    build: ./apps/gmail-mcp
+    networks: [gmail]
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
+    environment:
+      PGPASSWORD: ${CONTEXTOPS_MCP_PASSWORD:-}
+      MCP_DISCOVERY_TOKEN: ${MCP_DISCOVERY_TOKEN:-}
+    volumes:
+      - ./secrets/mcp-public.pem:/run/mcp-public.pem:ro
+
   backend:
+    networks: [default, gmail]
     depends_on:
       flyway:
         condition: service_completed_successfully
@@ -69,6 +85,7 @@ services:
       target: runtime
     environment:
       CONTEXTOPS_ENV: ${CONTEXTOPS_ENV:-local}
+      MCP_DISCOVERY_TOKEN: ${MCP_DISCOVERY_TOKEN:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
@@ -169,6 +186,10 @@ services:
     build:
       context: ./apps/backend
       target: development
+
+networks:
+  gmail:
+    internal: true
 
 volumes:
   postgres_data:

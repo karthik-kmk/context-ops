@@ -1,0 +1,17 @@
+[project]
+name = "contextops-gmail-mcp"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mcp==1.30.0",
+    "pyjwt==2.15.1",
+    "cryptography==51.0.1",
+    "psycopg[binary]==3.3.9",
+    "uvicorn==0.55.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3,<10", "ruff>=0.11,<1", "mypy>=1.15,<3"]
+
+[tool.mypy]
+strict = true

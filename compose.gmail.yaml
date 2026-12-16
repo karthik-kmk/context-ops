@@ -1,0 +1,4 @@
+services:
+  backend:
+    volumes:
+      - ./secrets/mcp-private.key:/run/mcp-private.key:ro

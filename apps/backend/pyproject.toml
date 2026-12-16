@@ -19,6 +19,7 @@ dependencies = [
     "pypdf==7.3.0",
     "python-multipart==0.0.34",
     "cryptography>=46,<52",
+    "pyjwt==2.15.1",
 ]
 
 [project.scripts]

@@ -72,3 +72,32 @@ const csrf = await fetch(api + "/auth/csrf", {credentials}).then(r => r.json());
 Expect 204, including on repeat, and `DISCONNECTED` from the status check. The credential join above should now return zero rows. The connection version advances once. Earlier callbacks fail and internal token requests report `GMAIL_NOT_CONNECTED`. The old version invalidates pending grants and undispatched actions. Consumed grant records remain for replay protection. Worker-owned attempts keep their history. Already dispatched or uncertain actions cannot be recalled.
 
 Valkey serializes consent and revocation for one employee separately from refresh. Locks expire after 60 seconds with a bounded acquisition wait. The backend renews ownership before revoking. The local transaction commits first. A 204 confirms local removal only. Network failure, loss of lock ownership or a process interruption may leave Google authorization active. [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) can also take time to propagate. An already delegated request may finish and a delayed revocation can affect fresh consent. Check the Google account's third-party access settings if revocation is uncertain. Reconnect if necessary. There is no deferred retry against a newer connection.
+
+## Private Gmail MCP initialization (Stage 10)
+
+This check needs no Google account. Use a trusted local Docker host only. The internal Compose network isolates plaintext HTTP but offers no encryption against a privileged host or network peer. Require authenticated TLS and encrypted database transport before production or real token delegation. Never enable request header or body logging.
+
+Set distinct random `CONTEXTOPS_MCP_PASSWORD` and `MCP_DISCOVERY_TOKEN` values in the ignored `.env` (generate each privately with `openssl rand -hex 32`). Run provisioning before V021 even when upgrading. Without a configured password a newly created MCP role stays NOLOGIN. Generate the key pair once in a private directory with restricted permissions. Keep existing keys on restart. Only the backend receives the private file through the Gmail override. Allow its UID 10001 to read that file and UID 10002 to read the public file.
+
+```powershell
+New-Item -ItemType Directory secrets -ErrorAction Stop
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out secrets/mcp-private.key
+openssl pkey -in secrets/mcp-private.key -pubout -out secrets/mcp-public.pem
+docker compose --profile db-tools run --rm db-provision
+docker compose --profile gmail up -d --build gmail-mcp
+@'
+import os, httpx
+url = "http://gmail-mcp:8000/mcp"
+headers = {"Accept":"application/json, text/event-stream"}
+init = dict(jsonrpc="2.0", id=1, method="initialize", params=dict(
+    protocolVersion="2025-06-18", capabilities={}, clientInfo=dict(name="check", version="1")))
+print(httpx.post(url, headers=headers, json=init).status_code)
+headers["Authorization"] = "Bearer " + os.environ["MCP_DISCOVERY_TOKEN"]
+print(httpx.post(url, headers=headers, json=init).json()["result"]["serverInfo"])
+'@ | docker compose -f compose.yaml -f compose.gmail.yaml run --build --rm --no-deps -T backend python -
+docker compose --profile gmail stop gmail-mcp
+```
+
+Expect 401 followed by ContextOps Gmail server information. No MCP host port is published. Discovery cannot call tools or carry delegated credentials. No tools are registered yet. Compare `SELECT count(*) FROM integrations.mcp_execution_grants` as a local database administrator before and after discovery. Expect no change.
+
+The backend issuer accepts a verified owner and the current TokenProvider access snapshot. Pass normalized read arguments with defaults applied to both sides. Hash compact, sorted, ASCII-escaped JSON with SHA-256. The verifier rejects write fields (action ID, action version ID, operation key and RFC Message-ID), mismatched payloads, invalid tokens and expired grants. A future read handler must call `Verifier.authorize` before provider access. A committed JTI records consumption only. Run `uv run --project apps/backend python tests/integration/verify_mcp.py` for the disposable database and concurrency checks. Real Gmail calls remain deferred.

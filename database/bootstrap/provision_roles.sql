@@ -6,6 +6,7 @@
 \getenv worker_password CONTEXTOPS_WORKER_PASSWORD
 \getenv maintenance_password CONTEXTOPS_MAINTENANCE_PASSWORD
 \getenv dispatcher_password CONTEXTOPS_DISPATCHER_PASSWORD
+\getenv mcp_password CONTEXTOPS_MCP_PASSWORD
 \if :{?dispatcher_password}
 \else
 \set dispatcher_password ''
@@ -34,6 +35,10 @@ INSERT INTO provision_credentials VALUES
 
 INSERT INTO provision_credentials
 SELECT 'contextops_dispatcher', :'dispatcher_password' WHERE :'dispatcher_password' <> '';
+\if :{?mcp_password}
+INSERT INTO provision_credentials
+SELECT 'contextops_mcp', :'mcp_password' WHERE :'mcp_password' <> '';
+\endif
 
 SELECT count(DISTINCT password) = count(*) AND bool_and(password <> :'admin_password')
     AS distinct_passwords
@@ -62,7 +67,7 @@ BEGIN
         JOIN pg_roles AS granted_role ON granted_role.oid = membership.roleid
         WHERE (
             (role.rolname IN (SELECT role_name FROM provision_credentials)
-             OR role.rolname = 'contextops_dispatcher')
+             OR role.rolname IN ('contextops_dispatcher','contextops_mcp'))
             AND NOT (role.rolname = 'contextops_migrator' AND granted_role.rolname = ANY(function_owners)
                      AND NOT membership.inherit_option AND NOT membership.admin_option AND membership.set_option)
         ) OR role.rolname = ANY(function_owners)
@@ -74,6 +79,10 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'contextops_dispatcher') THEN
         CREATE ROLE contextops_dispatcher NOLOGIN;
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'contextops_mcp') THEN
+        CREATE ROLE contextops_mcp NOLOGIN NOINHERIT;
+    END IF;
+    ALTER ROLE contextops_mcp NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION NOINHERIT;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'contextops_dispatcher'
         AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication OR rolinherit)) THEN
         ALTER ROLE contextops_dispatcher NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION NOINHERIT;
@@ -95,10 +104,10 @@ FROM provision_credentials AS credentials
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = credentials.role_name)
 \gexec
 
-SELECT format('ALTER ROLE contextops_dispatcher PASSWORD %L', password)
+SELECT format('ALTER ROLE %I PASSWORD %L', role_name, password)
 FROM provision_credentials
-WHERE role_name = 'contextops_dispatcher'
-    AND NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'contextops_dispatcher')
+WHERE role_name IN ('contextops_dispatcher','contextops_mcp')
+    AND NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname = role_name)
 \gexec
 
 SELECT format(
@@ -112,7 +121,7 @@ REVOKE ALL ON DATABASE contextops FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE contextops TO
     contextops_migrator, contextops_app, contextops_worker, contextops_maintenance,
-    contextops_dispatcher;
+    contextops_dispatcher, contextops_mcp;
 GRANT CREATE ON DATABASE contextops TO contextops_migrator;
 GRANT contextops_identity_definer, contextops_job_definer, contextops_retention_definer,
       contextops_lifecycle_definer, contextops_audit_reader

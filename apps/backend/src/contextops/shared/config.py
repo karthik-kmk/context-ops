@@ -54,6 +54,59 @@ class ServiceSettings(BaseSettings):
 
 
 class Settings(ServiceSettings):
+    gmail_client_id: str | None = None
+    gmail_client_secret: SecretStr | None = None
+    gmail_master_key: SecretStr | None = None
+    gmail_redirect_uri: str | None = None
+
+    @model_validator(mode="after")
+    def validate_gmail(self) -> "Settings":
+        from base64 import b64decode
+
+        if not any(
+            (
+                self.gmail_client_id,
+                self.gmail_client_secret,
+                self.gmail_master_key,
+                self.gmail_redirect_uri,
+            )
+        ):
+            return self
+        if not (
+            self.gmail_client_id
+            and self.gmail_client_id.strip()
+            and self.gmail_client_secret
+            and self.gmail_client_secret.get_secret_value().strip()
+            and self.gmail_master_key
+            and self.gmail_redirect_uri
+            and self.auth_allowed_origins
+        ):
+            raise ValueError("Incomplete Gmail configuration")
+        if (
+            len(b64decode(self.gmail_master_key.get_secret_value(), validate=True))
+            != 32
+        ):
+            raise ValueError("Invalid Gmail master key")
+        for uri, path in (
+            (self.gmail_redirect_uri, "/api/v1/integrations/gmail/callback"),
+            (self.auth_allowed_origins[0], ""),
+        ):
+            parts = urlsplit(uri)
+            local = self.environment == "local" and parts.hostname in (
+                "localhost",
+                "127.0.0.1",
+            )
+            if (
+                not parts.hostname
+                or parts.username is not None
+                or parts.port == 0
+                or parts.scheme not in (("http", "https") if local else ("https",))
+                or uri != f"{parts.scheme}://{parts.netloc}{path}"
+                or any(c.isspace() or c in "\\%*" for c in uri)
+            ):
+                raise ValueError("Invalid Gmail redirect configuration")
+        return self
+
     environment: Literal["local", "test", "production"] = Field(
         default="local", validation_alias="CONTEXTOPS_ENV"
     )

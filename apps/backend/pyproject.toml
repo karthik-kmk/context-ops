@@ -18,6 +18,7 @@ dependencies = [
     "uvicorn>=0.34,<1",
     "pypdf==7.3.0",
     "python-multipart==0.0.34",
+    "cryptography>=46,<52",
 ]
 
 [project.scripts]

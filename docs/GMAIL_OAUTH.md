@@ -1,0 +1,48 @@
+# Gmail OAuth for a controlled test account
+
+1. In a Google Cloud test project, enable the Gmail API. Configure [Google Auth Platform branding and audience](https://developers.google.com/workspace/guides/configure-oauth-consent). For an external app in Testing, add the controlled account to Test users. Under Data Access select only [gmail.readonly and gmail.compose](https://developers.google.com/workspace/gmail/api/auth/scopes). Both are restricted. The compose scope permits sending mail, so use a dedicated test account. This task only reads the account profile.
+2. Create a [Web application OAuth client](https://developers.google.com/identity/protocols/oauth2/web-server). Register exactly `http://localhost:8000/api/v1/integrations/gmail/callback` as an authorized redirect URI for local testing. Use HTTPS outside local development. Keep the same hostname when logging in and returning from Google.
+3. Supply the following backend environment variables privately. Generate the key once with `python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"` in a private terminal. Save it outside the repository and database. Losing it makes existing ciphertext unreadable. Never paste secrets into tickets, logs or shell history.
+
+```dotenv
+GMAIL_CLIENT_ID=<web client ID>
+GMAIL_CLIENT_SECRET=<web client secret>
+GMAIL_MASTER_KEY=<base64 key>
+GMAIL_REDIRECT_URI=http://localhost:8000/api/v1/integrations/gmail/callback
+AUTH_ALLOWED_ORIGINS=["http://localhost:5173"]
+```
+
+Keep the existing tenant, CSRF and database settings. For local HTTP only, use `CONTEXTOPS_ENV=local` and `AUTH_ALLOW_INSECURE_COOKIE=true`. The first allowed origin is the fixed frontend destination. Disable query-string logging at every proxy and keep Uvicorn access logging off. Leaving all four Gmail variables empty disables OAuth.
+
+## Operator verification
+
+After starting the configured services manually, sign in as an active employee. From the allowed frontend origin in that browser run the following without printing the authorization URL.
+
+```js
+await (async () => {
+  const api = "http://localhost:8000/api/v1";
+  const credentials = "include";
+  const csrf = await fetch(api + "/auth/csrf", { credentials });
+  const response = await fetch(api + "/integrations/gmail/connect", {
+    method: "POST", credentials,
+    headers: { "X-CSRF-Token": (await csrf.json()).csrf_token }
+  });
+  if (!response.ok) throw Error(String(response.status));
+  location.assign((await response.json()).authorization_url);
+})();
+```
+
+Expect 200 and a ten-minute authorization window. Consent should produce a 303 to `/integrations?provider=gmail&result=connected`. Inspect the destination even if the frontend route is unavailable. Denial should produce `result=failed`. Missing CSRF should return 403. [Gmail users.getProfile](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile) identifies the mailbox by address and supplies no immutable account ID. Each connection requires fresh offline consent and a refresh token. A failed reconnect leaves prior credentials unchanged.
+
+In a restricted application transaction with verified owner context, run this read-only check. Expect one CONNECTED row with two 12-byte nonces and ciphertext lengths above 16. Repeat with another employee's context and the original owner's ID to confirm zero rows.
+
+```sql
+SELECT c.user_id,c.status,c.connection_version,k.credential_version,
+       octet_length(k.access_token_nonce),octet_length(k.refresh_token_nonce),
+       octet_length(k.encrypted_access_token),octet_length(k.encrypted_refresh_token)
+FROM integrations.connections c JOIN integrations.credentials k ON k.connection_id=c.id
+WHERE c.user_id = '<original employee UUID>' AND c.provider='GMAIL';
+```
+
+For disposable verification without Google credentials run
+`powershell.exe -NoProfile -File tests/integration/verify_database_transactions.ps1 -GmailVerification` from the repository root.

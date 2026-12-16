@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TypedDict
 
+import httpx
 from anyio import to_thread
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -47,6 +48,8 @@ from contextops.modules.identity.employees_api import EmployeeHttp
 from contextops.modules.identity.employees_api import router as employee_router
 from contextops.modules.identity.employees_postgres import PostgresEmployeeStore
 from contextops.modules.identity.password_hashing import Argon2idPasswordHasher
+from contextops.modules.integrations.api import Gmail
+from contextops.modules.integrations.api import router as gmail_router
 from contextops.modules.retrieval.answer import AnswerQuestion
 from contextops.modules.retrieval.ask_api import AskHttp
 from contextops.modules.retrieval.ask_api import router as ask_router
@@ -64,6 +67,7 @@ from contextops.shared.observability.request_logging import RequestLoggingMiddle
 
 
 class LifespanState(TypedDict):
+    gmail: Gmail | None
     readiness_probes: ReadinessProbes
     unit_of_work: UnitOfWork | None
     auth_http: AuthHttp | None
@@ -81,6 +85,7 @@ def create_app(
     *,
     postgres_probe: Probe | None = None,
     valkey_probe: Probe | None = None,
+    gmail_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     settings = Settings() if settings is None else settings
 
@@ -209,7 +214,14 @@ def create_app(
                             unavailable_detail="Document upload is temporarily unavailable.",
                         ),
                     )
+            gmail = None
+            if unit_of_work and settings.gmail_client_id:
+                client = await resources.enter_async_context(
+                    httpx.AsyncClient(transport=gmail_transport, trust_env=False)
+                )
+                gmail = Gmail(settings, unit_of_work, client)
             yield {
+                "gmail": gmail,
                 "readiness_probes": probes,
                 "unit_of_work": unit_of_work,
                 "auth_http": auth_http,
@@ -239,6 +251,7 @@ def create_app(
     )
     app.add_middleware(RequestLoggingMiddleware, log_level=settings.log_level)
     app.include_router(auth_router)
+    app.include_router(gmail_router)
     app.include_router(employee_router)
     app.include_router(document_router)
     app.include_router(document_lifecycle_router)

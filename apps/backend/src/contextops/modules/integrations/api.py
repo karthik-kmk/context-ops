@@ -16,7 +16,10 @@ from contextops.modules.identity.auth_api import (
     require_auth,
     require_csrf_header,
 )
-from contextops.modules.identity.auth_security import ValkeyUserLimiter
+from contextops.modules.identity.auth_security import (
+    ValkeyEmployeeLimiter,
+    ValkeyUserLimiter,
+)
 from contextops.shared.config import Settings
 from contextops.shared.database import AuthorizationContext, UnitOfWork
 
@@ -59,6 +62,7 @@ class Gmail:
         self.valkey = valkey
         self.tokens = TokenProvider(uow, self.cipher, self.google, valkey)
         self.mail: MailGatewayPort = GmailGateway(http, self.tokens)
+        self.general = ValkeyEmployeeLimiter(valkey, key)
         self.limiter = ValkeyUserLimiter(
             valkey,
             key,

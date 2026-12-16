@@ -50,6 +50,7 @@ from contextops.modules.identity.employees_postgres import PostgresEmployeeStore
 from contextops.modules.identity.password_hashing import Argon2idPasswordHasher
 from contextops.modules.integrations.api import Gmail
 from contextops.modules.integrations.api import router as gmail_router
+from contextops.modules.integrations.mail_api import router as mail_router
 from contextops.modules.retrieval.answer import AnswerQuestion
 from contextops.modules.retrieval.ask_api import AskHttp
 from contextops.modules.retrieval.ask_api import router as ask_router
@@ -258,6 +259,7 @@ def create_app(
     app.add_middleware(RequestLoggingMiddleware, log_level=settings.log_level)
     app.include_router(auth_router)
     app.include_router(gmail_router)
+    app.include_router(mail_router)
     app.include_router(employee_router)
     app.include_router(document_router)
     app.include_router(document_lifecycle_router)

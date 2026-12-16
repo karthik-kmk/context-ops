@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, TypeAdapter
 from contextops.modules.identity.auth import AuthError
 from contextops.shared.database import AuthorizationContext
 
-from .mail import EmailMessage, EmailThread, MailPage, Summary
+from .mail import ConnectionRef, EmailMessage, EmailThread, MailPage, Summary
 from .mime import DEPTH, Identifier, RawMessage, message, normalize
 from .tokens import Access, reconnect
 
@@ -163,6 +163,10 @@ class Read:
                 raise AuthError(404, f"GMAIL_{resource}_NOT_FOUND", "Mail not found.")
             if status == 403:
                 raise AuthError(409, "GMAIL_SCOPE_INSUFFICIENT", "Reconnect Gmail.")
+            if status == 400 and any(name == "pageToken" for name, _ in params):
+                raise AuthError(400, "INVALID_MAIL_CURSOR", "Invalid mail cursor.")
+            if status == 400:
+                raise AuthError(422, "VALIDATION_ERROR", "Invalid mail request.")
             if status not in (408, 429, 500, 502, 503, 504):
                 raise invalid()
             delay = retry_delay(retry, attempt)
@@ -188,7 +192,10 @@ class GmailGateway:
         self.metadata = asyncio.Semaphore(5)
 
     async def _run(
-        self, owner: AuthorizationContext, operation: Callable[[Read], Awaitable[T]]
+        self,
+        owner: AuthorizationContext,
+        operation: Callable[[Read], Awaitable[T]],
+        expected: ConnectionRef | None,
     ) -> T:
         deadline = asyncio.get_running_loop().time() + OVERALL
         marker = _private.set(True)
@@ -201,6 +208,10 @@ class GmailGateway:
                     await self.tokens.access(owner),
                     deadline,
                 )
+                if expected and expected != ConnectionRef(
+                    read.access.connection_id, read.access.connection_version
+                ):
+                    raise reconnect()
                 result = await operation(read)
                 await self.tokens.verify(owner, read.access)
                 if asyncio.get_running_loop().time() >= deadline:
@@ -230,6 +241,7 @@ class GmailGateway:
         labels: tuple[str, ...] = (),
         limit: int = 20,
         page_token: str | None = None,
+        expected: ConnectionRef | None = None,
     ) -> MailPage:
         if (
             not 1 <= limit <= 50
@@ -273,10 +285,14 @@ class GmailGateway:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-        return await self._run(owner, run)
+        return await self._run(owner, run, expected)
 
     async def get_message(
-        self, owner: AuthorizationContext, message_id: str
+        self,
+        owner: AuthorizationContext,
+        message_id: str,
+        *,
+        expected: ConnectionRef | None = None,
     ) -> EmailMessage:
         async def run(read: Read) -> EmailMessage:
             raw = RawMessage.model_validate_json(
@@ -288,11 +304,20 @@ class GmailGateway:
                 raise invalid()
             return message(raw)
 
-        return await self._run(owner, run)
+        return await self._run(owner, run, expected)
 
     async def get_thread(
-        self, owner: AuthorizationContext, thread_id: str, *, before: str | None = None
+        self,
+        owner: AuthorizationContext,
+        thread_id: str,
+        *,
+        before: str | None = None,
+        limit: int = 50,
+        expected: ConnectionRef | None = None,
     ) -> EmailThread:
+        if not 1 <= limit <= 50:
+            raise ValueError("Invalid thread limit")
+
         async def run(read: Read) -> EmailThread:
             thread = Thread.model_validate_json(
                 await read.get(
@@ -309,14 +334,14 @@ class GmailGateway:
                 end = next((i for i, m in enumerate(ordered) if m.id == before), 0)
                 if not end:
                     raise AuthError(400, "INVALID_MAIL_CURSOR", "Invalid mail cursor.")
-            items = tuple(message(m) for m in ordered[max(0, end - 50) : end])
+            items = tuple(message(m) for m in ordered[max(0, end - limit) : end])
             return EmailThread(
                 thread_id,
                 items[0].subject,
                 len(ordered),
                 items,
-                end > 50,
-                items[0].id if end > 50 else None,
+                end > limit,
+                items[0].id if end > limit else None,
             )
 
-        return await self._run(owner, run)
+        return await self._run(owner, run, expected)

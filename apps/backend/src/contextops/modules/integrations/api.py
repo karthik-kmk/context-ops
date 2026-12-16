@@ -28,6 +28,7 @@ from .gmail import GmailGateway
 from .google import Google
 from .lifecycle import Connection, disconnect, serialize, status
 from .mail import MailGatewayPort
+from .mcp_client import MailClient
 from .postgres import GmailStore
 from .tokens import TokenProvider
 
@@ -62,6 +63,7 @@ class Gmail:
         self.valkey = valkey
         self.tokens = TokenProvider(uow, self.cipher, self.google, valkey)
         self.mail: MailGatewayPort = GmailGateway(http, self.tokens)
+        self.agent_mail: MailClient | None = None
         self.general = ValkeyEmployeeLimiter(valkey, key)
         self.limiter = ValkeyUserLimiter(
             valkey,

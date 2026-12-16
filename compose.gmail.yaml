@@ -1,4 +1,6 @@
 services:
   backend:
+    environment:
+      MCP_SIGNING_KEY_PATH: /run/mcp-private.key
     volumes:
       - ./secrets/mcp-private.key:/run/mcp-private.key:ro

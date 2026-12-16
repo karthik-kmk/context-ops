@@ -47,7 +47,8 @@ with httpx.Client(timeout=5,transport=httpx.HTTPTransport(retries=5)) as client:
         clientInfo=dict(name='probe',version='1')))
     assert init.status_code==200 and 'serverInfo' in init.json()['result'],init.status_code
     assert client.post(url,json=dict(jsonrpc='2.0',method='notifications/initialized')).status_code==202
-    assert call('tools/list',{}).json()['result']['tools']==[]
+    tools=call('tools/list',{}).json()['result']['tools']
+    assert sorted(t['name'] for t in tools)==['get_email','get_email_thread','search_emails']
     assert call('tools/call',{}).status_code==403
 async def race():
     v=Verifier(Path('/run/mcp-public.pem').read_bytes(),PostgresLedger())

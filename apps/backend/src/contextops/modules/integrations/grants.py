@@ -14,6 +14,12 @@ from contextops.shared.database import AuthorizationContext, UnitOfWork
 
 from .tokens import Access
 
+_EXECUTION = text("""
+    SELECT 1 FROM agent.executions
+    WHERE tenant_id=:tenant AND user_id=:employee AND id=:execution
+    AND status='RUNNING' AND cancel_requested_at IS NULL FOR SHARE
+""")
+
 
 @dataclass(frozen=True, repr=False)
 class GrantIssuer:
@@ -44,6 +50,48 @@ class GrantIssuer:
         payload = json.dumps(
             normalized, sort_keys=True, separators=(",", ":"), allow_nan=False
         )
+        await self.verify(owner, access, execution_id)
+        now = int(time.time())
+        return SecretStr(
+            jwt.encode(
+                dict(
+                    iss="contextops-backend",
+                    aud="contextops-gmail-mcp",
+                    sub=str(owner.user_id),
+                    user_id=str(owner.user_id),
+                    tenant_id=str(owner.tenant_id),
+                    connection_id=str(access.connection_id),
+                    connection_version=access.connection_version,
+                    execution_id=str(execution_id) if execution_id else None,
+                    operation=operation,
+                    jti=str(uuid4()),
+                    iat=now,
+                    exp=now + 60,
+                    access_token_fingerprint=sha256(token.encode()).hexdigest(),
+                    payload_hash=sha256(payload.encode()).hexdigest(),
+                ),
+                self.key,
+                algorithm="RS256",
+            )
+        )
+
+    async def check_execution(
+        self, owner: AuthorizationContext, execution_id: UUID
+    ) -> None:
+        async with self.uow.authenticated(owner) as db:
+            if not await db.scalar(
+                _EXECUTION,
+                dict(
+                    tenant=owner.tenant_id,
+                    employee=owner.user_id,
+                    execution=execution_id,
+                ),
+            ):
+                raise PermissionError("Inactive execution")
+
+    async def verify(
+        self, owner: AuthorizationContext, access: Access, execution_id: UUID | None
+    ) -> None:
         async with self.uow.authenticated(owner) as db:
             params = dict(
                 tenant=owner.tenant_id,
@@ -62,34 +110,7 @@ class GrantIssuer:
             ):
                 raise PermissionError("Inactive connection")
             if execution_id is not None and not await db.scalar(
-                text("""
-                SELECT 1 FROM agent.executions
-                WHERE tenant_id=:tenant AND user_id=:employee AND id=:execution
-                AND status='RUNNING' AND cancel_requested_at IS NULL FOR SHARE
-            """),
+                _EXECUTION,
                 dict(params, execution=execution_id),
             ):
                 raise PermissionError("Inactive execution")
-            now = int(time.time())
-            return SecretStr(
-                jwt.encode(
-                    dict(
-                        iss="contextops-backend",
-                        aud="contextops-gmail-mcp",
-                        sub=str(owner.user_id),
-                        user_id=str(owner.user_id),
-                        tenant_id=str(owner.tenant_id),
-                        connection_id=str(access.connection_id),
-                        connection_version=access.connection_version,
-                        execution_id=str(execution_id) if execution_id else None,
-                        operation=operation,
-                        jti=str(uuid4()),
-                        iat=now,
-                        exp=now + 60,
-                        access_token_fingerprint=sha256(token.encode()).hexdigest(),
-                        payload_hash=sha256(payload.encode()).hexdigest(),
-                    ),
-                    self.key,
-                    algorithm="RS256",
-                )
-            )

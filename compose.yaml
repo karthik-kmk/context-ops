@@ -64,8 +64,11 @@ services:
 
   gmail-mcp:
     profiles: ["gmail"]
-    build: ./apps/gmail-mcp
-    networks: [gmail]
+    build:
+      context: ./apps/gmail-mcp
+      additional_contexts:
+        gmail_read: ./apps/backend/src/gmail_read
+    networks: [gmail, gmail-egress]
     depends_on:
       flyway:
         condition: service_completed_successfully
@@ -188,6 +191,7 @@ services:
       target: development
 
 networks:
+  gmail-egress: {}
   gmail:
     internal: true
 

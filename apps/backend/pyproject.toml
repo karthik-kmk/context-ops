@@ -20,6 +20,7 @@ dependencies = [
     "python-multipart==0.0.34",
     "cryptography>=46,<52",
     "pyjwt==2.15.1",
+    "mcp==1.30.0",
 ]
 
 [project.scripts]

@@ -98,6 +98,12 @@ print(httpx.post(url, headers=headers, json=init).json()["result"]["serverInfo"]
 docker compose --profile gmail stop gmail-mcp
 ```
 
-Expect 401 followed by ContextOps Gmail server information. No MCP host port is published. Discovery cannot call tools or carry delegated credentials. No tools are registered yet. Compare `SELECT count(*) FROM integrations.mcp_execution_grants` as a local database administrator before and after discovery. Expect no change.
+Expect 401 followed by ContextOps Gmail server information. No MCP host port is published. Discovery cannot call tools or carry delegated credentials. Compare `SELECT count(*) FROM integrations.mcp_execution_grants` as a local database administrator before and after discovery. Expect no change.
 
-The backend issuer accepts a verified owner and the current TokenProvider access snapshot. Pass normalized read arguments with defaults applied to both sides. Hash compact, sorted, ASCII-escaped JSON with SHA-256. The verifier rejects write fields (action ID, action version ID, operation key and RFC Message-ID), mismatched payloads, invalid tokens and expired grants. A future read handler must call `Verifier.authorize` before provider access. A committed JTI records consumption only. Run `uv run --project apps/backend python tests/integration/verify_mcp.py` for the disposable database and concurrency checks. Real Gmail calls remain deferred.
+## Execution-scoped Gmail reads
+
+Use `docker compose -f compose.yaml -f compose.gmail.yaml --profile gmail up -d --build backend gmail-mcp` for the local integration. The override enables the backend signer. The service listens on the private PostgreSQL network interface and uses a separate egress bridge for Gmail HTTPS. The public inbox keeps its existing authenticated session path.
+
+With a controlled connected account and a verified running execution, obtain `gateway = gmail.agent_mail.for_execution(owner, execution_id)` inside the backend. Call `await gateway.list_messages(owner, query="in:inbox", limit=2)`, then use one returned item with `await gateway.get_message(owner, item.id)` and `await gateway.get_thread(owner, item.thread_id)`. Expect owner-only summaries, plain text and attachment metadata. An inactive execution or stale connection must prevent release of results. Never print mailbox content or access headers.
+
+The allowlist contains only `search_emails`, `get_email` and `get_email_thread`. Both runtimes hash normalized arguments with defaults applied using compact, sorted, ASCII-escaped JSON and SHA-256. Each tool verifies and consumes a fresh grant before provider access. A committed JTI records consumption only. Run `uv run --project apps/backend python -m pytest -q tests/integration/test_mcp_reads.py` for controlled SDK checks including replay rejection. The disposable PostgreSQL harness remains at `tests/integration/verify_mcp.py`. Real Gmail verification is pending.

@@ -50,7 +50,9 @@ from contextops.modules.identity.employees_postgres import PostgresEmployeeStore
 from contextops.modules.identity.password_hashing import Argon2idPasswordHasher
 from contextops.modules.integrations.api import Gmail
 from contextops.modules.integrations.api import router as gmail_router
+from contextops.modules.integrations.grants import GrantIssuer
 from contextops.modules.integrations.mail_api import router as mail_router
+from contextops.modules.integrations.mcp_client import MailClient
 from contextops.modules.retrieval.answer import AnswerQuestion
 from contextops.modules.retrieval.ask_api import AskHttp
 from contextops.modules.retrieval.ask_api import router as ask_router
@@ -227,6 +229,23 @@ def create_app(
                     valkey,
                     secret.get_secret_value().encode(),
                 )
+                if settings.mcp_signing_key_path:
+                    if (
+                        settings.environment == "production"
+                        or not settings.mcp_discovery_token
+                    ):
+                        raise ValueError(
+                            "Local Gmail MCP requires private discovery configuration"
+                        )
+                    pool = await resources.enter_async_context(
+                        httpx.AsyncHTTPTransport(trust_env=False)
+                    )
+                    issuer = GrantIssuer.from_pem(
+                        unit_of_work, settings.mcp_signing_key_path.read_bytes()
+                    )
+                    gmail.agent_mail = MailClient(
+                        pool, settings.mcp_discovery_token, issuer, gmail.tokens
+                    )
             yield {
                 "gmail": gmail,
                 "readiness_probes": probes,

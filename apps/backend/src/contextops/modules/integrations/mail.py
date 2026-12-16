@@ -1,69 +1,17 @@
 """Provider-independent read contracts. Cursors stay inside the backend."""
 
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
 from contextops.shared.database import AuthorizationContext
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class Address:
-    name: str
-    email: str
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class Recipients:
-    to: tuple[Address, ...]
-    cc: tuple[Address, ...]
-    bcc: tuple[Address, ...]
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class Attachment:
-    filename: str
-    mime_type: str
-    size: int
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class Summary:
-    id: str
-    thread_id: str
-    sender: Address | None
-    subject: str
-    snippet: str
-    received_at: datetime
-    labels: tuple[str, ...]
-    is_unread: bool
-    has_attachments: bool
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class EmailMessage(Summary):
-    recipients: Recipients
-    body_text: str
-    body_truncated: bool
-    attachments: tuple[Attachment, ...]
-    body_html: None = None
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class EmailThread:
-    id: str
-    subject: str
-    message_count: int
-    messages: tuple[EmailMessage, ...]
-    truncated: bool
-    next_cursor: str | None
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class MailPage:
-    items: tuple[Summary, ...]
-    next_cursor: str | None
+from gmail_read.mail import Address as Address
+from gmail_read.mail import Attachment as Attachment
+from gmail_read.mail import EmailMessage as EmailMessage
+from gmail_read.mail import EmailThread as EmailThread
+from gmail_read.mail import MailPage as MailPage
+from gmail_read.mail import Recipients as Recipients
+from gmail_read.mail import Summary as Summary
 
 
 @dataclass(frozen=True, slots=True)

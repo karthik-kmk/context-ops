@@ -4,6 +4,7 @@ WORKDIR /app
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-cache
-COPY grants.py server.py ./
+COPY --from=gmail_read . ./gmail_read/
+COPY grants.py server.py read_tools.py ./
 USER 10002:10002
 CMD ["/app/.venv/bin/python", "-B", "server.py"]

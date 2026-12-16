@@ -54,6 +54,8 @@ class ServiceSettings(BaseSettings):
 
 
 class Settings(ServiceSettings):
+    mcp_discovery_token: SecretStr | None = Field(default=None, repr=False)
+    mcp_signing_key_path: Path | None = None
     gmail_client_id: str | None = None
     gmail_client_secret: SecretStr | None = None
     gmail_master_key: SecretStr | None = None

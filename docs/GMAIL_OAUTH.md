@@ -107,3 +107,9 @@ Use `docker compose -f compose.yaml -f compose.gmail.yaml --profile gmail up -d 
 With a controlled connected account and a verified running execution, obtain `gateway = gmail.agent_mail.for_execution(owner, execution_id)` inside the backend. Call `await gateway.list_messages(owner, query="in:inbox", limit=2)`, then use one returned item with `await gateway.get_message(owner, item.id)` and `await gateway.get_thread(owner, item.thread_id)`. Expect owner-only summaries, plain text and attachment metadata. An inactive execution or stale connection must prevent release of results. Never print mailbox content or access headers.
 
 The allowlist contains only `search_emails`, `get_email` and `get_email_thread`. Both runtimes hash normalized arguments with defaults applied using compact, sorted, ASCII-escaped JSON and SHA-256. Each tool verifies and consumes a fresh grant before provider access. A committed JTI records consumption only. Run `uv run --project apps/backend python -m pytest -q tests/integration/test_mcp_reads.py` for controlled SDK checks including replay rejection. The disposable PostgreSQL harness remains at `tests/integration/verify_mcp.py`. Real Gmail verification is pending.
+
+## Pending verification for Stage 15
+
+- With operator-configured OAuth and a controlled account, verify consent, all three authorized reads, pagination and the existing inbox endpoints. Use protected transport for real tokens. Confirm invalid or replayed grants fail before Gmail access and disconnected accounts cannot read mail. Perform no Gmail writes.
+- Verify authenticated production TLS and encrypted database transport separately. Local Compose uses plaintext HTTP.
+- Run full regression and complete outstanding manual checks from earlier stages, including the [Stage 09 Gmail checks](../tasks/stage-09/TASK-09.05.md). The Stage 10 fixture and disposable database results cover only their focused scenarios.

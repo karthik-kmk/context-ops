@@ -1,5 +1,6 @@
 import asyncio
 import os
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import psycopg
@@ -10,6 +11,7 @@ from sqlalchemy import text
 from test_database import ADMIN_OTHER_TENANT, EMPLOYEE_A, EMPLOYEE_B, database
 
 from contextops.modules.agent.graph import Busy, PostgresAgentGraph
+from contextops.modules.agent.reads import AgentReads
 from contextops.shared.llm.fake import FakeProvider
 from contextops.shared.llm.schemas import LLMRequest, LLMResponse
 
@@ -18,6 +20,9 @@ pytestmark = pytest.mark.skipif(
     or os.getenv("CONTEXTOPS_DATABASE_INTEGRATION") != "1",
     reason="requires disposable graph harness",
 )
+
+
+abstention = '{"answer_status":"INSUFFICIENT_EVIDENCE","answer":"Insufficient evidence.","citations":[]}'
 
 
 def test_restricted_resume() -> None:
@@ -56,7 +61,10 @@ async def verify() -> None:
                 "UPDATE agent.messages SET execution_id=:e WHERE id=:m",
             ]:
                 await session.execute(text(sql), params)
-        graph = PostgresAgentGraph(uow, Blocking(LLMResponse(text="unused")), dsn)
+        reads = AgentReads(AsyncMock(), AsyncMock(), Mock())
+        graph = PostgresAgentGraph(
+            uow, Blocking(LLMResponse(text="unused")), dsn, reads
+        )
         task = asyncio.create_task(graph.run(EMPLOYEE_A, execution))
         try:
             await asyncio.wait(
@@ -72,12 +80,18 @@ async def verify() -> None:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        graph = PostgresAgentGraph(uow, FakeProvider(LLMResponse(text="done")), dsn)
+        graph = PostgresAgentGraph(
+            uow, FakeProvider(LLMResponse(text=abstention)), dsn, reads
+        )
         for owner in (EMPLOYEE_B, ADMIN_OTHER_TENANT):
             with pytest.raises(PermissionError):
                 await graph.run(owner, execution)
         result = await graph.run(EMPLOYEE_A, execution)
-        assert result.final == "done" and result.iterations == 1
+        assert (
+            result.final
+            and result.final.answer == "Insufficient evidence."
+            and result.iterations == 2
+        )
         async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as db:
             assert await (
                 await db.execute(

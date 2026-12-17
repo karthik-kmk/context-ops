@@ -10,6 +10,8 @@ from contextops.modules.agent.orchestration import AgentState
 from contextops.shared.llm.fake import FakeProvider
 from contextops.shared.llm.schemas import LLMRequest, LLMResponse
 
+abstention = '{"answer_status":"INSUFFICIENT_EVIDENCE","answer":"Insufficient evidence.","citations":[]}'
+
 
 def test_foundation() -> None:
     asyncio.run(verify())
@@ -18,12 +20,16 @@ def test_foundation() -> None:
 async def verify() -> None:
     state = AgentState(execution=uuid4(), conversation=uuid4(), question="question")
     saver = InMemorySaver()
-    provider = FakeProvider(LLMResponse(text="reply"))
+    provider = FakeProvider(LLMResponse(text=abstention))
     end = time.time() + 10
     paused = await _invoke(state, provider, saver, end, pause=True)
     assert paused.iterations == 1 and paused.final is None
     done = await _invoke(state, provider, saver, end)
-    assert done.final == "reply" and done.iterations == 1
+    assert (
+        done.final
+        and done.final.answer == "Insufficient evidence."
+        and done.iterations == 2
+    )
     with pytest.raises(PermissionError):
         await _invoke(
             state.model_copy(update={"conversation": uuid4()}), provider, saver, end

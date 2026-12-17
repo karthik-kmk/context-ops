@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from contextops.modules.integrations.mail import ConnectionRef
+from contextops.modules.retrieval.prompt import AnswerStatus
 from contextops.shared.database import AuthorizationContext
 
 MAX_ITERATIONS = 6
@@ -20,11 +22,49 @@ type Failure = Literal[
 ]
 
 
-class Turn(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    id: UUID
-    role: Literal["user", "assistant"]
-    content: Text
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class ReadCall(Record):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")
+    name: Literal["search_knowledge", "search_emails", "get_email", "get_email_thread"]
+    value: str = Field(min_length=1, max_length=512)
+
+
+class DocumentSource(Record):
+    chunk_id: UUID
+    document_id: UUID
+    version_id: UUID
+
+
+class MailSource(Record):
+    message_id: str = Field(max_length=512)
+    thread_id: str = Field(max_length=512)
+
+
+type Source = DocumentSource | MailSource
+
+
+class Evidence(Record):
+    id: str = Field(max_length=48)
+    source: Source
+    excerpt: Text
+    truncated: bool
+
+
+class ReadResult(Record):
+    id: str = Field(max_length=128)
+    name: str = Field(max_length=32)
+    status: Literal["ok", "empty", "unavailable", "truncated"]
+    items: tuple[Evidence, ...] = Field(default=(), max_length=5)
+
+
+class FinalAnswer(Record):
+    answer_status: AnswerStatus
+    answer: Text
+    citations: tuple[Source, ...] = Field(max_length=50)
+    unavailable: tuple[str, ...] = Field(max_length=MAX_READS)
 
 
 class AgentState(BaseModel):
@@ -32,15 +72,18 @@ class AgentState(BaseModel):
     execution: UUID
     conversation: UUID
     question: Text
-    history: tuple[Turn, ...] = Field(default=(), max_length=16)
-    evidence: tuple[Text, ...] = Field(default=(), max_length=12)
-    tool_results: tuple[Text, ...] = Field(default=(), max_length=MAX_READS)
+    history: tuple[Text, ...] = Field(default=(), max_length=5)
+    connection: ConnectionRef | None = None
+    pending: tuple[ReadCall, ...] = Field(default=(), max_length=MAX_READS)
+    llm_seconds: float = Field(default=0, ge=0, le=LLM_SECONDS, allow_inf_nan=False)
+    started: float | None = None
+    tool_results: tuple[ReadResult, ...] = Field(default=(), max_length=MAX_READS)
     proposal_id: UUID | None = None
     approval: Literal["approved", "rejected", "expired"] | None = None
     outcome: Literal["accepted", "failed", "uncertain"] | None = None
     iterations: int = Field(default=0, ge=0, le=MAX_ITERATIONS)
     reads: int = Field(default=0, ge=0, le=MAX_READS)
-    final: Text | None = None
+    final: FinalAnswer | None = None
     error: Failure | None = None
 
     def can_read(self, batch: int) -> bool:

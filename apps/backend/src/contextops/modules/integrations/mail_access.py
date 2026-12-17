@@ -14,6 +14,23 @@ from .crypto import Cipher, binding
 from .mail import ConnectionRef
 
 
+async def execution_connection(
+    uow: UnitOfWork, owner: AuthorizationContext
+) -> ConnectionRef | None:
+    """Resolve only connection identity. ExecutionMail independently verifies each grant."""
+    async with uow.authenticated(owner) as db:
+        row = (
+            await db.execute(
+                text("""
+            SELECT id,connection_version FROM integrations.connections
+            WHERE tenant_id=:tenant AND user_id=:employee AND provider='GMAIL' AND status='CONNECTED'
+        """),
+                dict(tenant=owner.tenant_id, employee=owner.user_id),
+            )
+        ).one_or_none()
+    return ConnectionRef(*row) if row else None
+
+
 async def current_connection(
     uow: UnitOfWork, actor: AuthContext, digest: bytes
 ) -> ConnectionRef:

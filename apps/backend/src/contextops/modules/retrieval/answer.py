@@ -62,19 +62,15 @@ def _abstain(result: EvidenceResult) -> KnowledgeAnswer:
 _REFERENCE = re.compile(r"\[(ev-[0-9a-f-]+)\]")
 
 
-def _validate(
-    response: LLMResponse, prompt: KnowledgePrompt, result: EvidenceResult
-) -> KnowledgeAnswer | None:
-    if response.tool_calls:
-        return None
-    draft = AnswerDraft.model_validate_json(response.text, strict=True)
-    if response.structured is not None and response.structured != draft:
-        return None
+def validate_references(
+    draft: AnswerDraft, available: set[str]
+) -> tuple[str, tuple[str, ...]] | None:
+    """Validate source membership and map model markers to first-use numbering."""
     text = draft.answer.strip()
     if draft.answer_status == "INSUFFICIENT_EVIDENCE":
         if draft.citations or text != ABSTENTION:
             return None
-        return _abstain(result)
+        return ABSTENTION, ()
 
     supported, marker, missing = text.partition("Missing:")
     if draft.answer_status == "PARTIAL":
@@ -96,12 +92,29 @@ def _validate(
     ):
         return None
     ids = list(dict.fromkeys(_REFERENCE.findall(supported)))
-    sources = {item.evidence_id: item.chunk for item in prompt.evidence}
-    if not ids or set(ids) != set(draft.citations) or not set(ids).issubset(sources):
+    if not ids or set(ids) != set(draft.citations) or not set(ids).issubset(available):
         return None
     numbers = {key: i for i, key in enumerate(ids, 1)}
+    return _REFERENCE.sub(lambda match: f"[{numbers[match[1]]}]", text), tuple(ids)
+
+
+def _validate(
+    response: LLMResponse, prompt: KnowledgePrompt, result: EvidenceResult
+) -> KnowledgeAnswer | None:
+    if response.tool_calls:
+        return None
+    draft = AnswerDraft.model_validate_json(response.text, strict=True)
+    if response.structured is not None and response.structured != draft:
+        return None
+    sources = {item.evidence_id: item.chunk for item in prompt.evidence}
+    validated = validate_references(draft, set(sources))
+    if validated is None:
+        return None
+    answer, ids = validated
+    if not ids:
+        return _abstain(result)
     citations = []
-    for key, number in numbers.items():
+    for number, key in enumerate(ids, 1):
         chunk = sources[key]
         citations.append(
             Citation(
@@ -114,7 +127,6 @@ def _validate(
                 chunk.page_references,
             )
         )
-    answer = _REFERENCE.sub(lambda match: f"[{numbers[match[1]]}]", text)
     return KnowledgeAnswer(
         draft.answer_status, answer, tuple(citations), result.mode, result.warnings
     )

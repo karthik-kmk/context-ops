@@ -228,9 +228,17 @@ class PostgresChatRepository:
     async def question_context(
         self, conversation_id: UUID, message_id: UUID
     ) -> tuple[str, History]:
+        return await self.load_context(
+            self.session, conversation_id, message_id, "KNOWLEDGE"
+        )
+
+    @staticmethod
+    async def load_context(
+        session: AsyncSession, conversation_id: UUID, message_id: UUID, mode: Mode
+    ) -> tuple[str, History]:
         """Read only message text. Citation metadata never enters model context."""
         rows = (
-            await self.session.execute(
+            await session.execute(
                 text("""
             SELECT current_message.content AS question, prior.content AS previous,
                    answer.content AS answer
@@ -249,12 +257,12 @@ class PostgresChatRepository:
                 AND answer.role='ASSISTANT' AND answer.status='COMPLETED'
                 AND answer.sequence_number BETWEEN prior.sequence_number+1
                                                AND current_message.sequence_number-1
-            WHERE c.id=:conversation AND c.mode='KNOWLEDGE' AND c.deleted_at IS NULL
+            WHERE c.id=:conversation AND c.mode=:mode AND c.deleted_at IS NULL
               AND current_message.id=:message AND current_message.role='USER'
               AND current_message.status='COMPLETED' AND identity.is_active_employee()
             ORDER BY prior.sequence_number
         """),
-                {"conversation": conversation_id, "message": message_id},
+                {"conversation": conversation_id, "message": message_id, "mode": mode},
             )
         ).all()
         if not rows:

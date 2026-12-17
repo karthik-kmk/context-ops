@@ -234,7 +234,7 @@ try {
     if ($GraphVerification) {
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
         Invoke-TransactionCompose --profile dev build backend-dev
-        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_CHECKPOINTER_PASSWORD backend-dev pytest -q tests/integration/test_graph_pg.py
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_CHECKPOINTER_PASSWORD -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest -q tests/integration/test_graph_pg.py
         return
     }
     if ($GmailVerification) {

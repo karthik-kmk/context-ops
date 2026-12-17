@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from contextops.modules.actions.proposals import Binding, DispatchRequest, Intent
 from contextops.modules.integrations.mail import ConnectionRef
 from contextops.modules.retrieval.prompt import AnswerStatus
 from contextops.shared.database import AuthorizationContext
@@ -78,6 +79,10 @@ class AgentState(BaseModel):
     llm_seconds: float = Field(default=0, ge=0, le=LLM_SECONDS, allow_inf_nan=False)
     started: float | None = None
     tool_results: tuple[ReadResult, ...] = Field(default=(), max_length=MAX_READS)
+    intent: Intent | None = None
+    binding: Binding | None = None
+    waiting: bool = False
+    dispatch: DispatchRequest | None = None
     proposal_id: UUID | None = None
     approval: Literal["approved", "rejected", "expired"] | None = None
     outcome: Literal["accepted", "failed", "uncertain"] | None = None
@@ -90,7 +95,11 @@ class AgentState(BaseModel):
         return 0 < batch <= MAX_PARALLEL and self.reads + batch <= MAX_READS
 
     def can_propose(self) -> bool:
-        return int(self.proposal_id is not None) < MAX_PROPOSALS
+        return (
+            self.intent is None
+            and self.binding is None
+            and int(self.proposal_id is not None) < MAX_PROPOSALS
+        )
 
 
 class AgentOrchestratorPort(Protocol):

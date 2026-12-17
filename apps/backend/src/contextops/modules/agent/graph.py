@@ -1,6 +1,7 @@
 """Private LangGraph adapter. One session and advisory lock per active invocation."""
 
 import asyncio
+import math
 import time
 from collections.abc import Awaitable, Callable
 from typing import TypedDict
@@ -12,9 +13,20 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 from psycopg.rows import dict_row
 from sqlalchemy import text
 
+from contextops.modules.actions.postgres import PostgresProposals
+from contextops.modules.actions.proposals import (
+    OPERATIONS,
+    Decision,
+    Draft,
+    Intent,
+    ProposalPort,
+    Reply,
+    verify_reference,
+)
 from contextops.modules.integrations.mail_access import execution_connection
 from contextops.modules.retrieval.prompt import HistoryTurn
 from contextops.shared.database import AuthorizationContext, UnitOfWork
@@ -77,6 +89,11 @@ def _route(data: _Channels) -> str:
     agent = AgentState.model_validate_json(data["state"])
     if agent.error or agent.final:
         return END
+    if agent.intent:
+        email = agent.intent.email()
+        if isinstance(email, (Draft, Reply)) and email.thread_id:
+            return "verify_reply"
+        return "propose"
     if agent.pending:
         return "reserve_reads"
     return "prepare_context"
@@ -92,7 +109,10 @@ async def _invoke(
     owner: AuthorizationContext | None = None,
     reads: AgentReads | None = None,
     check: Check | None = None,
+    proposals: ProposalPort | None = None,
 ) -> AgentState:
+    enabled = proposals is not None and initial.connection is not None
+
     async def verify(agent: AgentState) -> None:
         try:
             if check:
@@ -109,7 +129,7 @@ async def _invoke(
         agent = AgentState.model_validate_json(state["state"])
         await verify(agent)
         try:
-            request = request_for(agent)
+            request = request_for(agent, proposals=enabled)
         except ValueError:
             return _update(agent, error="limit")
         start = time.monotonic()
@@ -132,6 +152,23 @@ async def _invoke(
         )
         await verify(agent)
         if response.tool_calls:
+            if any(call.name in OPERATIONS for call in response.tool_calls):
+                if (
+                    not enabled
+                    or len(response.tool_calls) != 1
+                    or not agent.can_propose()
+                ):
+                    return _update(agent, error="unsupported")
+                try:
+                    intent = Intent.parse(response.tool_calls[0])
+                    email = intent.email()
+                except ValueError:
+                    return _update(agent, error="unsupported")
+                if isinstance(email, (Draft, Reply)) and email.thread_id:
+                    if not agent.can_read(1):
+                        return _update(agent, error="limit")
+                    return _update(agent, intent=intent, reads=agent.reads + 1)
+                return _update(agent, intent=intent)
             if (
                 agent.iterations >= MAX_ITERATIONS
                 or agent.reads + len(response.tool_calls) > MAX_READS
@@ -167,16 +204,108 @@ async def _invoke(
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        updated = agent.model_copy(
-            update=dict(
-                pending=agent.pending[len(batch) :],
-                tool_results=bound_results(agent, agent.tool_results + tuple(results)),
+        try:
+            bounded = bound_results(
+                agent, agent.tool_results + tuple(results), proposals=enabled
             )
+        except ValueError:
+            return _update(agent, error="limit", pending=())
+        updated = agent.model_copy(
+            update=dict(pending=agent.pending[len(batch) :], tool_results=bounded)
         )
         await verify(updated)
         return _update(updated)
 
+    async def verify_reply(state: _Channels) -> dict[str, str]:
+        agent = AgentState.model_validate_json(state["state"])
+        if not owner or not reads or not agent.intent or not agent.connection:
+            raise PermissionError
+        await verify(agent)
+        email = agent.intent.email()
+        if not isinstance(email, (Draft, Reply)) or not email.reply_to_message_id:
+            raise PermissionError
+        try:
+            async with asyncio.timeout(30):
+                message = await reads.mail.for_execution(
+                    owner, agent.execution
+                ).get_message(
+                    owner, email.reply_to_message_id, expected=agent.connection
+                )
+            verify_reference(email, message)
+        except PermissionError:
+            raise PermissionError("Reply access denied") from None
+        except Exception:
+            return _update(agent, error="unsupported", intent=None)
+        await verify(agent)
+        return _update(agent)
+
+    async def propose(state: _Channels) -> dict[str, str]:
+        agent = AgentState.model_validate_json(state["state"])
+        if (
+            not owner
+            or not proposals
+            or not agent.intent
+            or not agent.connection
+            or agent.binding
+        ):
+            raise PermissionError
+        await verify(agent)
+        used = max(0, math.ceil((ACTIVE_SECONDS - deadline + time.time()) * 1000))
+        try:
+            binding = await proposals.propose(
+                owner, agent.execution, agent.connection, agent.intent, used
+            )
+        except Exception:
+            # SQL diagnostics may contain bound parameters. Keep them out of pending writes.
+            raise PermissionError("Proposal not persisted") from None
+        return _update(
+            agent,
+            intent=None,
+            binding=binding,
+            proposal_id=binding.action_id,
+            waiting=True,
+        )
+
+    async def decision(agent: AgentState) -> Decision:
+        if (
+            not owner
+            or not proposals
+            or not agent.connection
+            or not agent.binding
+            or agent.proposal_id != agent.binding.action_id
+        ):
+            raise PermissionError
+        await verify(agent)
+        try:
+            return await proposals.decision(
+                owner, agent.execution, agent.connection, agent.binding
+            )
+        except Exception:
+            raise PermissionError("Invalid approval") from None
+
+    async def approval(state: _Channels) -> dict[str, str]:
+        agent = AgentState.model_validate_json(state["state"])
+        # LangGraph re-enters this node on resume. The resume token never carries authority.
+        interrupt({"action_id": str(agent.proposal_id)})
+        result = await decision(agent)
+        if result is None:
+            raise PermissionError
+        if result == "rejected":
+            return _update(agent, approval="rejected", waiting=False)
+        return _update(agent, approval="approved", dispatch=result, waiting=False)
+
     builder = StateGraph(_Channels)
+    builder.add_node("verify_reply", verify_reply)
+    builder.add_node("propose", propose)
+    builder.add_node("approval", approval)
+    builder.add_conditional_edges(
+        "verify_reply",
+        lambda data: (
+            END if AgentState.model_validate_json(data["state"]).error else "propose"
+        ),
+    )
+    builder.add_edge("propose", "approval")
+    builder.add_edge("approval", END)
     builder.add_node("prepare_context", _prepare_context)
     builder.add_node("reason", reason)
     builder.add_node("reserve_reads", _reserve_reads)
@@ -210,6 +339,8 @@ async def _invoke(
                 "state": initial.model_dump_json(),
                 "deadline": deadline,
             }
+            if initial.waiting and not snapshot.values:
+                raise PermissionError
             if snapshot.values:
                 saved = AgentState.model_validate_json(snapshot.values["state"])
                 if (saved.execution, saved.conversation, saved.question) != (
@@ -219,9 +350,26 @@ async def _invoke(
                 ):
                     raise PermissionError
                 await verify(saved)
+                if (
+                    initial.waiting
+                    and not saved.binding
+                    and snapshot.next != ("propose",)
+                ):
+                    raise PermissionError
                 if not snapshot.next:
+                    if saved.binding:
+                        current = await decision(saved)
+                        if current is None or current != (
+                            "rejected"
+                            if saved.approval == "rejected"
+                            else saved.dispatch
+                        ):
+                            raise PermissionError
                     return saved
-                deadline = min(deadline, snapshot.values["deadline"])
+                # PostgreSQL freezes active_processing_ms at proposal commit. Never
+                # reset an active deadline just because an ordinary read was retried.
+                if not initial.waiting and not saved.waiting:
+                    deadline = min(deadline, snapshot.values["deadline"])
                 timer.reschedule(
                     asyncio.get_running_loop().time() + deadline - time.time()
                 )
@@ -242,6 +390,12 @@ async def _invoke(
                     ),
                     as_node="prepare_context",
                 )
+            elif snapshot.next == ("verify_reply",):
+                if not saved.can_read(1):
+                    return saved.model_copy(update=dict(error="limit", intent=None))
+                await graph.aupdate_state(
+                    config, _update(saved, reads=saved.reads + 1), as_node="reason"
+                )
             elif snapshot.next == ("read_tools",):
                 await graph.aupdate_state(
                     config,
@@ -250,8 +404,16 @@ async def _invoke(
                     ),
                     as_node="reserve_reads",
                 )
-            result = await graph.ainvoke(payload, config, durability="sync")
-            completed = AgentState.model_validate_json(result["state"])
+            if snapshot.interrupts:
+                completed = saved
+            else:
+                result = await graph.ainvoke(payload, config, durability="sync")
+                completed = AgentState.model_validate_json(result["state"])
+            if completed.waiting and await decision(completed) is not None:
+                result = await graph.ainvoke(
+                    Command(resume=True), config, durability="sync"
+                )
+                completed = AgentState.model_validate_json(result["state"])
             await verify(completed)
             return completed
     except TimeoutError:
@@ -279,11 +441,11 @@ class PostgresAgentGraph:
             row = (
                 await session.execute(
                     text("""
-                SELECT e.conversation_id,e.input_message_id,m.content,e.active_processing_ms,e.cancel_requested_at
+                SELECT e.status,e.conversation_id,e.input_message_id,m.content,e.active_processing_ms,e.cancel_requested_at
                 FROM agent.executions e JOIN agent.conversations c ON c.id=e.conversation_id
                 JOIN agent.messages m ON m.id=e.input_message_id AND m.execution_id=e.id
                 WHERE e.id=:id AND e.tenant_id=:tenant AND e.user_id=:employee
-                  AND e.status='RUNNING' AND c.deleted_at IS NULL AND c.mode='AGENT'
+                  AND e.status IN ('RUNNING','AWAITING_APPROVAL') AND c.deleted_at IS NULL AND c.mode='AGENT'
                   AND m.role='USER' AND m.status='COMPLETED'
             """),
                     dict(id=execution, tenant=owner.tenant_id, employee=owner.user_id),
@@ -308,6 +470,7 @@ class PostgresAgentGraph:
             conversation=row.conversation_id,
             question=row.content,
             history=turns,
+            waiting=row.status == "AWAITING_APPROVAL",
             error="cancelled" if row.cancel_requested_at else None,
         )
         return state, ACTIVE_SECONDS - max(0, row.active_processing_ms) / 1000
@@ -370,6 +533,7 @@ class PostgresAgentGraph:
                             owner=owner,
                             reads=self._reads,
                             check=check,
+                            proposals=PostgresProposals(self._uow),
                         )
                     )
                     try:

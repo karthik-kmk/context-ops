@@ -197,6 +197,18 @@ class WorkerSettings(ServiceSettings):
 
 class InteractiveSettings(WorkerSettings):
     interactive_enabled: bool = False
+    checkpoint_password: SecretStr | None = Field(
+        default=None, repr=False, validation_alias="CONTEXTOPS_CHECKPOINTER_PASSWORD"
+    )
+    mcp_discovery_token: SecretStr | None = None
+    mcp_signing_key_path: Path | None = None
+    gmail_client_id: str | None = None
+    gmail_client_secret: SecretStr | None = None
+    gmail_master_key: SecretStr | None = None
+    gmail_redirect_uri: str | None = None
+    environment: Literal["local", "test", "production"] = Field(
+        default="local", validation_alias="CONTEXTOPS_ENV"
+    )
     retrieval_bge_models_root: Path | None = None
     retrieval_minilm_models_root: Path | None = None
     retrieval_rerank_enabled: bool = False

@@ -1729,9 +1729,28 @@ docker compose -f compose.yaml -f compose.retrieval.yaml --profile interactive -
    cancellation wins, or 200 with the existing terminal result. DELETE the
    conversation and expect 204 followed by 404 for history, detail and events.
    Deletion invalidates undispatched actions. A dispatched write may still complete.
-   Physical cleanup is deferred. AGENT execution remains disabled.
+   Physical cleanup is deferred.
 
 ```powershell
 docker compose -f compose.yaml -f compose.retrieval.yaml --profile interactive --profile dispatcher stop interactive-worker outbox-dispatcher backend
 Remove-Item Env:INTERACTIVE_ENABLED
 ```
+
+### Verify agent execution
+
+Run `powershell -NoProfile -File tests/integration/verify_database_transactions.ps1 -AgentVerification`
+for the disposable worker checks with fake inference and Gmail reads. The tests
+use the interactive queue and restricted worker, dispatcher and checkpoint logins.
+
+For later manual testing, configure a distinct `CONTEXTOPS_CHECKPOINTER_PASSWORD`
+before role provisioning and apply Flyway through V023. The interactive worker
+needs that login for AGENT jobs. For Gmail reads, layer `compose.gmail.yaml` and
+`compose.agent.yaml` after `compose.yaml` and `compose.retrieval.yaml` and enable
+the gmail profile with the configured local keys and OAuth credentials.
+The worker can use document retrieval without the optional Gmail configuration.
+
+Submit a message in an AGENT conversation and follow the same Location and SSE
+cursor flow. Expect tool activity and either a committed answer or an
+`execution.awaiting_approval` event. In the latter case, reload execution detail
+to check `pending_action_id`. The interactive job has finished while the action
+remains pending. Approval mutations and Gmail dispatch are deferred to Stage 12.

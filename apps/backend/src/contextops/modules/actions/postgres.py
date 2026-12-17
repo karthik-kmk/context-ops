@@ -1,5 +1,6 @@
 """Worker-only proposal transactions. The execution and action are locked together."""
 
+from collections.abc import Awaitable, Callable
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -59,8 +60,13 @@ async def _lock(
 
 
 class PostgresProposals:
-    def __init__(self, uow: UnitOfWork):
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        suspend: Callable[[AsyncSession, UUID], Awaitable[None]] | None = None,
+    ):
         self.uow = uow
+        self.suspend = suspend
 
     async def propose(
         self,
@@ -149,6 +155,8 @@ class PostgresProposals:
             """),
                 params,
             )
+            if self.suspend:
+                await self.suspend(db, action_id)
             return Binding(
                 action_id=action_id, version_id=version_id, payload_hash=digest
             )

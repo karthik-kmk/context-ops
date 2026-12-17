@@ -31,7 +31,11 @@ class Receipt:
 
 
 async def _enqueue(
-    session: AsyncSession, execution: UUID, correlation: UUID, actor: AuthContext
+    session: AsyncSession,
+    execution: UUID,
+    correlation: UUID,
+    actor: AuthContext,
+    mode: str,
 ) -> None:
     params = dict(
         job=uuid4(),
@@ -39,14 +43,15 @@ async def _enqueue(
         owner=actor.user_id,
         execution=execution,
         correlation=correlation,
-        dedup=f"KNOWLEDGE_EXECUTION:{execution}",
+        kind=f"{mode}_EXECUTION",
+        dedup=f"{mode}_EXECUTION:{execution}",
     )
     await session.execute(
         text("""
         INSERT INTO infra.jobs
             (id,tenant_id,owner_user_id,job_type,resource_id,queue_name,
              deduplication_key,max_attempts,available_at,correlation_id)
-        VALUES (:job,:tenant,:owner,'KNOWLEDGE_EXECUTION',:execution,'interactive',
+        VALUES (:job,:tenant,:owner,:kind,:execution,'interactive',
                 :dedup,2,now(),:correlation)
     """),
         params,
@@ -106,10 +111,6 @@ class SubmitMessage:
             ).require_password_changed()
             repo = PostgresChatRepository(session, self.key)
             chat = await repo.get(conversation)
-            if chat.mode != "KNOWLEDGE":
-                raise AuthError(
-                    409, "AGENT_UNAVAILABLE", "Agent execution is not available."
-                )
             existing = (
                 await session.execute(
                     text("""
@@ -164,5 +165,5 @@ class SubmitMessage:
             """),
                 dict(tenant=actor.tenant_id, owner=actor.user_id, execution=execution),
             )
-            await _enqueue(session, execution, correlation, actor)
+            await _enqueue(session, execution, correlation, actor, chat.mode)
             return Receipt(conversation, message.id, execution, "QUEUED")

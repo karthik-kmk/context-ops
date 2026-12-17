@@ -63,7 +63,18 @@ def test_routes(tmp_path, inspector):
         assert c.post(BASE, json={"mode": "AGENT"}).status_code == 403
         chat = create(c, h)
         other = create(c, h, "AGENT")
+        agent_message = message()
+        receipt = c.post(other + "/messages", headers=h, json=agent_message)
+        assert receipt.status_code == 202
+        assert (
+            c.post(other + "/messages", headers=h, json=agent_message).json()
+            == receipt.json()
+        )
         assert c.post(other + "/messages", headers=h, json=message()).status_code == 409
+        assert (
+            c.post(receipt.headers["location"] + "/cancel", headers=h).status_code
+            == 202
+        )
         assert c.patch(chat, headers=h, json={"mode": "AGENT"}).status_code == 409
         assert c.patch(chat, headers=h, json={"title": "x" * 201}).status_code == 422
         assert c.patch(chat, headers=h, json={"title": "New title"}).status_code == 200

@@ -158,6 +158,7 @@ class PostgresChatRepository:
         *,
         answer_status: AnswerStatus | None = None,
         chunk_ids: tuple[UUID, ...] = (),
+        citation_numbers: tuple[int, ...] = (),
     ) -> Message:
         if not content.strip() or execution_id is None:
             raise ValueError("Expected a final answer and execution")
@@ -171,12 +172,16 @@ class PostgresChatRepository:
                     INSERT INTO agent.message_citations
                      (tenant_id,user_id,message_id,citation_number,document_id,document_version_id,chunk_id,page_references)
                     SELECT identity.current_tenant_id(),identity.current_user_id(),:message,
-                           requested.ordinality,s.document_id,s.document_version_id,s.chunk_id,s.page_references
-                    FROM unnest(CAST(:chunks AS uuid[])) WITH ORDINALITY AS requested(chunk_id,ordinality)
+                           requested.number,s.document_id,s.document_version_id,s.chunk_id,s.page_references
+                    FROM unnest(CAST(:chunks AS uuid[]),CAST(:numbers AS integer[])) AS requested(chunk_id,number)
                     JOIN ({_SOURCES}) s USING(chunk_id)
                     RETURNING citation_number
                 """),
-                    dict(message=message.id, chunks=list(chunk_ids)),
+                    dict(
+                        message=message.id,
+                        chunks=list(chunk_ids),
+                        numbers=list(citation_numbers or range(1, len(chunk_ids) + 1)),
+                    ),
                 )
                 if len(rows.all()) != len(chunk_ids):
                     raise PermissionError("Citation unavailable")
@@ -311,11 +316,15 @@ class PostgresChatRepository:
         rows = await self.session.execute(
             text(f"""
             SELECT c.message_id,c.citation_number,s.document_id,s.document_version_id,s.chunk_id,
-                   CASE WHEN s.chunk_id IS NOT NULL THEN c.page_references END AS pages
+                   CASE WHEN s.chunk_id IS NOT NULL THEN c.page_references END AS pages,
+                   NULL::text AS gmail_message_id,NULL::text AS gmail_thread_id
             FROM agent.message_citations c
             LEFT JOIN ({_SOURCES}) s USING(document_id,document_version_id,chunk_id)
             WHERE c.message_id=ANY(CAST(:ids AS uuid[]))
-            ORDER BY c.message_id,c.citation_number
+            UNION ALL
+            SELECT message_id,citation_number,NULL,NULL,NULL,NULL,gmail_message_id,gmail_thread_id
+            FROM agent.mail_citations WHERE message_id=ANY(CAST(:ids AS uuid[]))
+            ORDER BY message_id,citation_number
         """),
             dict(ids=ids),
         )
@@ -331,7 +340,14 @@ class PostgresChatRepository:
                 if row.chunk_id
                 else None
             )
-            citations[row.message_id].append(Citation(row.citation_number, source))
+            citations[row.message_id].append(
+                Citation(
+                    row.citation_number,
+                    source,
+                    row.gmail_message_id,
+                    row.gmail_thread_id,
+                )
+            )
         return tuple(
             replace(item, citations=tuple(citations[item.id])) for item in items
         )

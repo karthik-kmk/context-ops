@@ -46,6 +46,8 @@ services:
     environment:
       <<: *retrieval_settings
       INTERACTIVE_ENABLED: ${INTERACTIVE_ENABLED:-false}
+      CONTEXTOPS_CHECKPOINTER_PASSWORD: ${CONTEXTOPS_CHECKPOINTER_PASSWORD:-}
+      CONTEXTOPS_ENV: ${CONTEXTOPS_ENV:-local}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_USER: contextops_worker

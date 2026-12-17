@@ -83,7 +83,7 @@ def _mail(item: Summary, state: AgentState) -> Evidence:
 class AgentReads:
     search: KnowledgeSearch
     revalidator: EvidenceRevalidator
-    mail: MailClient
+    mail: MailClient | None
 
     async def verify(self, owner: AuthorizationContext, state: AgentState) -> None:
         sources = [
@@ -136,7 +136,7 @@ class AgentReads:
                 )
                 for item in result.items
             )
-        elif state.connection is None:
+        elif state.connection is None or self.mail is None:
             return ReadResult(id=call.id, name=call.name, status="unavailable")
         else:
             gateway = self.mail.for_execution(owner, state.execution)

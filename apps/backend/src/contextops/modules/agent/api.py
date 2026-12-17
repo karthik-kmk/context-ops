@@ -80,6 +80,8 @@ class ConversationResponse(BaseModel):
 class CitationResponse(BaseModel):
     citation_number: int
     unavailable: bool
+    gmail_message_id: str | None = None
+    gmail_thread_id: str | None = None
     document_id: UUID | None
     document_version_id: UUID | None
     chunk_id: UUID | None
@@ -105,7 +107,9 @@ class MessageResponse(BaseModel):
             citations.append(
                 CitationResponse(
                     citation_number=citation.citation_number,
-                    unavailable=source is None,
+                    unavailable=source is None and not citation.gmail_message_id,
+                    gmail_message_id=citation.gmail_message_id,
+                    gmail_thread_id=citation.gmail_thread_id,
                     document_id=source.document_id if source else None,
                     document_version_id=source.document_version_id if source else None,
                     chunk_id=source.chunk_id if source else None,

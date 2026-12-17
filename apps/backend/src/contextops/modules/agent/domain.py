@@ -46,6 +46,8 @@ class Source:
 class Citation:
     citation_number: int
     source: Source | None
+    gmail_message_id: str | None = None
+    gmail_thread_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

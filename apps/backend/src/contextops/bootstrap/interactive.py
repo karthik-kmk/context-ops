@@ -1,14 +1,17 @@
-"""Dedicated single-consumer knowledge worker with one long-lived async runtime."""
+"""Interactive knowledge and agent jobs on a single long-lived async runtime."""
 
 import asyncio
 from contextlib import AsyncExitStack
 from secrets import token_bytes, token_hex
 from threading import Thread
 
+import httpx
 import structlog
 from celery import Celery  # type: ignore[import-untyped]
 from celery.signals import worker_ready  # type: ignore[import-untyped]
+from psycopg.conninfo import make_conninfo
 from pydantic import ValidationError
+from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -24,6 +27,13 @@ from contextops.bootstrap.worker import (
 )
 from contextops.modules.agent.conversation import ConversationalAnswer, QueryResolver
 from contextops.modules.agent.execution import KnowledgeWorker
+from contextops.modules.agent.graph import PostgresAgentGraph
+from contextops.modules.agent.reads import AgentReads
+from contextops.modules.integrations.crypto import Cipher
+from contextops.modules.integrations.google import Google
+from contextops.modules.integrations.grants import GrantIssuer
+from contextops.modules.integrations.mcp_client import MailClient
+from contextops.modules.integrations.tokens import TokenProvider
 from contextops.modules.retrieval.answer import AnswerQuestion
 from contextops.modules.retrieval.postgres import PostgresEvidenceRevalidator
 from contextops.modules.retrieval.prompt import PromptBuilder
@@ -37,6 +47,43 @@ from contextops.shared.database import (
 log = structlog.get_logger(__name__)
 
 
+async def open_mail(
+    settings: InteractiveSettings, uow: UnitOfWork, resources: AsyncExitStack
+) -> MailClient | None:
+    if not settings.mcp_signing_key_path:
+        return None
+    if settings.environment == "production" or not (
+        settings.mcp_discovery_token
+        and settings.gmail_client_id
+        and settings.gmail_client_secret
+        and settings.gmail_master_key
+        and settings.gmail_redirect_uri
+    ):
+        raise ValueError("Local MCP worker configuration incomplete or unavailable")
+    http = await resources.enter_async_context(httpx.AsyncClient(trust_env=False))
+    pool = await resources.enter_async_context(
+        httpx.AsyncHTTPTransport(trust_env=False)
+    )
+    cache = Redis(
+        host=settings.valkey_host,
+        port=settings.valkey_port,
+        socket_connect_timeout=2,
+        socket_timeout=2,
+    )
+    resources.push_async_callback(cache.aclose)
+    google = Google(
+        settings.gmail_client_id,
+        settings.gmail_client_secret.get_secret_value(),
+        settings.gmail_redirect_uri,
+        http,
+    )
+    tokens = TokenProvider(
+        uow, Cipher(settings.gmail_master_key.get_secret_value()), google, cache
+    )
+    issuer = GrantIssuer.from_pem(uow, settings.mcp_signing_key_path.read_bytes())
+    return MailClient(pool, settings.mcp_discovery_token, issuer, tokens)
+
+
 async def build(
     settings: InteractiveSettings, resources: AsyncExitStack
 ) -> KnowledgeWorker:
@@ -46,14 +93,30 @@ async def build(
     search = await open_knowledge_search(settings, uow, resources)
     provider = await resources.enter_async_context(open_llm(LLMSettings()))
     builder = PromptBuilder()
+    validator = PostgresEvidenceRevalidator(uow)
+    graph = None
+    if settings.checkpoint_password:
+        dsn = make_conninfo(
+            host=settings.postgres_host,
+            port=settings.postgres_port,
+            dbname=settings.postgres_db,
+            password=settings.checkpoint_password.get_secret_value(),
+        )
+        graph = PostgresAgentGraph(
+            uow,
+            provider,
+            dsn,
+            AgentReads(search, validator, await open_mail(settings, uow, resources)),
+        )
     return KnowledgeWorker(
         uow,
         ConversationalAnswer(
             uow,
             token_bytes(32),
             QueryResolver(provider, search, builder),
-            AnswerQuestion(search, builder, provider, PostgresEvidenceRevalidator(uow)),
+            AnswerQuestion(search, builder, provider, validator),
         ),
+        graph,
     )
 
 

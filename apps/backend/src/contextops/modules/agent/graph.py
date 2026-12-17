@@ -4,7 +4,7 @@ import asyncio
 import math
 import time
 from collections.abc import Awaitable, Callable
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID
 
 import psycopg
@@ -46,6 +46,9 @@ from .orchestration import (
 from .postgres import PostgresChatRepository
 from .reads import AgentReads, normalize
 from .reasoning import BUILDER, bound_results, finish, request_for
+
+if TYPE_CHECKING:
+    from .execution import InteractiveJob
 
 
 class ExecutionCancelled(Exception):
@@ -110,6 +113,7 @@ async def _invoke(
     reads: AgentReads | None = None,
     check: Check | None = None,
     proposals: ProposalPort | None = None,
+    job: "InteractiveJob|None" = None,
 ) -> AgentState:
     enabled = proposals is not None and initial.connection is not None
 
@@ -193,8 +197,18 @@ async def _invoke(
         async def one(call: ReadCall) -> ReadResult:
             await verify(agent)
             assert reads and owner
+            if job:
+                await job.activity("tool.started", call.name, call.id)
             result = await reads.read(owner, agent, call)
             await verify(agent)
+            if job:
+                await job.activity(
+                    "tool.failed"
+                    if result.status == "unavailable"
+                    else "tool.completed",
+                    call.name,
+                    call.id,
+                )
             return result
 
         tasks = [asyncio.create_task(one(call)) for call in batch]
@@ -218,12 +232,20 @@ async def _invoke(
 
     async def verify_reply(state: _Channels) -> dict[str, str]:
         agent = AgentState.model_validate_json(state["state"])
-        if not owner or not reads or not agent.intent or not agent.connection:
+        if (
+            not owner
+            or not reads
+            or not reads.mail
+            or not agent.intent
+            or not agent.connection
+        ):
             raise PermissionError
         await verify(agent)
         email = agent.intent.email()
         if not isinstance(email, (Draft, Reply)) or not email.reply_to_message_id:
             raise PermissionError
+        if job:
+            await job.activity("tool.started", "get_email", "reply-verification")
         try:
             async with asyncio.timeout(30):
                 message = await reads.mail.for_execution(
@@ -235,8 +257,12 @@ async def _invoke(
         except PermissionError:
             raise PermissionError("Reply access denied") from None
         except Exception:
+            if job:
+                await job.activity("tool.failed", "get_email", "reply-verification")
             return _update(agent, error="unsupported", intent=None)
         await verify(agent)
+        if job:
+            await job.activity("tool.completed", "get_email", "reply-verification")
         return _update(agent)
 
     async def propose(state: _Channels) -> dict[str, str]:
@@ -475,7 +501,17 @@ class PostgresAgentGraph:
         )
         return state, ACTIVE_SECONDS - max(0, row.active_processing_ms) / 1000
 
-    async def run(self, owner: AuthorizationContext, execution: UUID) -> AgentState:
+    async def run(
+        self,
+        owner: AuthorizationContext,
+        execution: UUID,
+        *,
+        job: "InteractiveJob|None" = None,
+    ) -> AgentState:
+        if job:
+            if (job.claim.owner, job.claim.execution) != (owner, execution):
+                raise PermissionError
+            await job.check()
         state, remaining = await self._load(owner, execution)
         if state.error:
             return state
@@ -516,6 +552,8 @@ class PostgresAgentGraph:
                     )
 
                     async def check(agent: AgentState) -> None:
+                        if job and not agent.waiting:
+                            await job.check()
                         current, _ = await self._load(owner, execution)
                         if current.error:
                             raise ExecutionCancelled
@@ -533,7 +571,10 @@ class PostgresAgentGraph:
                             owner=owner,
                             reads=self._reads,
                             check=check,
-                            proposals=PostgresProposals(self._uow),
+                            proposals=PostgresProposals(
+                                self._uow, job.suspend if job else None
+                            ),
+                            job=job,
                         )
                     )
                     try:
@@ -541,6 +582,8 @@ class PostgresAgentGraph:
                             current, _ = await self._load(owner, execution)
                             if current.error:
                                 return current
+                            if job and not current.waiting:
+                                await job.check()
                         result = await task
                         current, _ = await self._load(owner, execution)
                         return current if current.error else result

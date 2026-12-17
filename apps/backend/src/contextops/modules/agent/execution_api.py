@@ -246,7 +246,8 @@ class Stream:
                 await session.execute(
                     text("""
                 SELECT sequence_number,event_type,payload->>'generation_attempt' AS attempt,
-                       payload->>'message_id' AS message
+                       payload->>'message_id' AS message,payload->>'action_id' AS action,
+                       payload->>'tool_name' AS tool,payload->>'tool_call_id' AS call_id
                 FROM agent.execution_events WHERE execution_id=:id AND sequence_number>:seq
                 ORDER BY sequence_number LIMIT 50
             """),
@@ -259,6 +260,12 @@ class Stream:
                 "execution.queued",
                 "execution.started",
                 "retrieval.completed",
+                "execution.resumed",
+                "action.proposed",
+                "execution.awaiting_approval",
+                "tool.started",
+                "tool.completed",
+                "tool.failed",
                 "message.completed",
                 "execution.completed",
                 "execution.failed",
@@ -273,6 +280,10 @@ class Stream:
                 sequence_number=self.sequence,
                 generation_attempt=self.attempt,
             )
+            if row.action:
+                data["action_id"] = str(UUID(row.action))
+            if row.tool:
+                data.update(tool_name=row.tool, tool_call_id=row.call_id)
             if row.message:
                 data["message_id"] = str(UUID(row.message))
                 data["history_url"] = (
@@ -283,6 +294,8 @@ class Stream:
             batch.append(
                 f"id: {cursor}\nevent: {row.event_type}\ndata: {json.dumps(data)}\n\n"
             )
+        if state.status == "AWAITING_APPROVAL" and len(rows) < 50:
+            return batch, True
         done = state.status in TERMINAL and len(rows) < 50
         if done and rows and rows[-1].event_type != "execution." + state.status.lower():
             return [self.resync()], True

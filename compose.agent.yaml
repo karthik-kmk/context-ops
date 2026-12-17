@@ -1,0 +1,13 @@
+# Optional Gmail access for the interactive worker. Layer after compose.retrieval.yaml.
+services:
+  interactive-worker:
+    networks: [default, gmail]
+    environment:
+      MCP_SIGNING_KEY_PATH: /run/mcp-private.key
+      MCP_DISCOVERY_TOKEN: ${MCP_DISCOVERY_TOKEN:-}
+      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
+      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
+      GMAIL_MASTER_KEY: ${GMAIL_MASTER_KEY:-}
+      GMAIL_REDIRECT_URI: ${GMAIL_REDIRECT_URI:-}
+    volumes:
+      - ./secrets/mcp-private.key:/run/mcp-private.key:ro

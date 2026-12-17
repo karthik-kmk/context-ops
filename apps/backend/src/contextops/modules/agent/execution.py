@@ -1,10 +1,10 @@
-"""Fenced knowledge jobs. Only short transitions hold database locks."""
+"""Fenced interactive jobs. Only short transitions hold database locks."""
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,8 @@ from contextops.shared.jobs.application import HEARTBEAT_SECONDS, retry_delay
 from contextops.shared.llm.exceptions import LLMError, LLMTimeout
 
 from .conversation import ConversationalAnswer
+from .graph import Busy, PostgresAgentGraph
+from .orchestration import AgentState, DocumentSource, MailSource
 from .postgres import PostgresChatRepository
 
 
@@ -31,6 +33,7 @@ class Claim:
     token: UUID
     attempt: int
     seconds: float
+    agent: bool = False
 
 
 class FenceLost(Exception):
@@ -38,7 +41,14 @@ class FenceLost(Exception):
 
 
 async def event(
-    session: AsyncSession, execution: UUID, kind: str, message: UUID | None = None
+    session: AsyncSession,
+    execution: UUID,
+    kind: str,
+    message: UUID | None = None,
+    *,
+    action: UUID | None = None,
+    tool: str | None = None,
+    call: UUID | None = None,
 ) -> None:
     await session.execute(
         text("""
@@ -48,14 +58,84 @@ async def event(
         )
         INSERT INTO agent.execution_events(tenant_id,user_id,execution_id,sequence_number,event_type,payload)
         SELECT tenant_id,user_id,id,seq,:kind,jsonb_strip_nulls(jsonb_build_object(
-            'generation_attempt',generation_attempt,'message_id',CAST(:message AS uuid))) FROM next
+            'generation_attempt',generation_attempt,'message_id',CAST(:message AS uuid),
+            'action_id',CAST(:action AS uuid),'tool_name',CAST(:tool AS text),'tool_call_id',CAST(:call AS uuid))) FROM next
     """),
-        dict(id=execution, kind=kind, message=message),
+        dict(
+            id=execution,
+            kind=kind,
+            message=message,
+            action=action,
+            tool=tool,
+            call=call,
+        ),
     )
 
 
+@dataclass(frozen=True)
+class InteractiveJob:
+    uow: UnitOfWork
+    claim: Claim
+
+    def params(self) -> dict[str, UUID | int]:
+        return dict(
+            job=self.claim.job,
+            token=self.claim.token,
+            id=self.claim.execution,
+            attempt=self.claim.attempt,
+        )
+
+    async def check(self) -> None:
+        async with self.uow.authenticated(self.claim.owner) as db:
+            await self._lock(db)
+
+    async def _lock(self, db: AsyncSession) -> None:
+        if not await db.scalar(
+            text("""
+            SELECT 1 FROM infra.jobs j JOIN agent.executions e ON e.id=j.resource_id
+            WHERE j.id=:job AND j.claim_token=:token AND j.attempt_count=:attempt
+            AND e.id=:id AND e.status='RUNNING' AND e.cancel_requested_at IS NULL
+            AND j.job_type='AGENT_EXECUTION' AND j.status='RUNNING'
+            AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF e,j
+        """),
+            self.params(),
+        ):
+            raise FenceLost
+
+    async def activity(self, kind: str, name: str, key: str) -> None:
+        # Keep untrusted provider IDs out of durable events.
+        call = uuid5(self.claim.execution, key)
+        async with self.uow.authenticated(self.claim.owner) as db:
+            await self._lock(db)
+            await event(db, self.claim.execution, kind, tool=name, call=call)
+            if name == "search_knowledge" and kind == "tool.completed":
+                await event(db, self.claim.execution, "retrieval.completed")
+
+    async def suspend(self, db: AsyncSession, action: UUID) -> None:
+        """Commit the proposal, waiting events and release of this job together."""
+        if not await db.scalar(
+            text("""
+            UPDATE infra.jobs SET status='SUCCEEDED',completed_at=clock_timestamp(),
+                updated_at=clock_timestamp(),claim_token=NULL,lease_expires_at=NULL
+            WHERE id=:job AND resource_id=:id AND claim_token=:token AND attempt_count=:attempt
+              AND status='RUNNING' AND job_type='AGENT_EXECUTION' AND lease_expires_at>clock_timestamp()
+            RETURNING id
+        """),
+            self.params(),
+        ):
+            raise FenceLost
+        for kind in ("action.proposed", "execution.awaiting_approval"):
+            await event(db, self.claim.execution, kind, action=action)
+
+
 class KnowledgeWorker:
-    def __init__(self, uow: UnitOfWork, answer: ConversationalAnswer):
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        answer: ConversationalAnswer,
+        graph: PostgresAgentGraph | None = None,
+    ):
+        self.graph = graph
         self.uow = uow
         self.answer = answer
 
@@ -72,9 +152,9 @@ class KnowledgeWorker:
                 text("""
                 SELECT c.id FROM infra.jobs j JOIN agent.executions e ON e.id=j.resource_id
                 JOIN agent.conversations c ON c.id=e.conversation_id
-                WHERE j.id=:job AND j.job_type='KNOWLEDGE_EXECUTION'
-                  AND j.deduplication_key='KNOWLEDGE_EXECUTION:'||e.id::text
-                  AND c.mode='KNOWLEDGE' AND c.deleted_at IS NULL
+                WHERE j.id=:job AND j.queue_name='interactive' AND j.job_type=c.mode||'_EXECUTION'
+                  AND j.deduplication_key=j.job_type||':'||e.id::text
+                  AND (j.tenant_id,j.owner_user_id)=(e.tenant_id,e.user_id) AND c.deleted_at IS NULL
                 FOR UPDATE OF c
             """),
                 dict(job=job),
@@ -89,7 +169,7 @@ class KnowledgeWorker:
                 await session.execute(
                     text("""
                 SELECT tenant_id,owner_user_id FROM infra.lookup_job_owner(:job)
-                WHERE job_type='KNOWLEDGE_EXECUTION' AND queue_name='interactive'
+                WHERE job_type IN ('KNOWLEDGE_EXECUTION','AGENT_EXECUTION') AND queue_name='interactive'
             """),
                     dict(job=job),
                 )
@@ -102,7 +182,7 @@ class KnowledgeWorker:
                 state = (
                     await session.execute(
                         text("""
-                    SELECT j.claim_token,j.attempt_count,j.max_attempts,e.id,e.conversation_id,
+                    SELECT j.job_type,j.claim_token,j.attempt_count,j.max_attempts,e.id,e.conversation_id,
                         e.input_message_id,e.cancel_requested_at,
                         180-extract(epoch FROM clock_timestamp()-coalesce(e.started_at,clock_timestamp())) AS remaining
                     FROM infra.jobs j JOIN agent.executions e ON e.id=j.resource_id
@@ -130,6 +210,7 @@ class KnowledgeWorker:
                         state.claim_token,
                         state.attempt_count,
                         float(state.remaining),
+                        state.job_type == "AGENT_EXECUTION",
                     )
                     await self._finish(
                         session, expired, None, "LEASE_EXPIRED", recover=True
@@ -163,11 +244,18 @@ class KnowledgeWorker:
                     token,
                     state.attempt_count + 1,
                     min(180, float(state.remaining)),
+                    state.job_type == "AGENT_EXECUTION",
                 )
                 if state.cancel_requested_at or claim.seconds <= 0:
                     await self._finish(session, claim, None, "EXECUTION_TIMEOUT")
                     return None
-                await event(session, state.id, "execution.started")
+                await event(
+                    session,
+                    state.id,
+                    "execution.resumed"
+                    if claim.agent and claim.attempt > 1
+                    else "execution.started",
+                )
                 return claim
         except (PermissionError, FenceLost):
             return None
@@ -189,7 +277,10 @@ class KnowledgeWorker:
             )
 
     async def finish(
-        self, claim: Claim, answer: KnowledgeAnswer | None, error: str | None = None
+        self,
+        claim: Claim,
+        answer: KnowledgeAnswer | AgentState | None,
+        error: str | None = None,
     ) -> None:
         try:
             async with self.locked(claim.owner, claim.job) as session:
@@ -197,11 +288,99 @@ class KnowledgeWorker:
         except (FenceLost, PermissionError):
             return
 
+    async def _publish_agent(
+        self, session: AsyncSession, claim: Claim, state: AgentState
+    ) -> UUID:
+        final = state.final
+        if (
+            not claim.agent
+            or (state.execution, state.conversation) != (claim.execution, claim.chat)
+            or not final
+            or state.error
+            or state.binding
+        ):
+            raise PermissionError
+        evidence = {
+            item.source for result in state.tool_results for item in result.items
+        }
+        if any(c not in evidence for c in final.citations):
+            raise PermissionError
+        if state.connection and not await session.scalar(
+            text("""
+            SELECT 1 FROM integrations.connections WHERE id=:id AND user_id=:owner AND tenant_id=:tenant
+            AND connection_version=:v AND status='CONNECTED' AND provider='GMAIL' FOR SHARE
+        """),
+            dict(
+                id=state.connection.id,
+                owner=claim.owner.user_id,
+                tenant=claim.owner.tenant_id,
+                v=state.connection.version,
+            ),
+        ):
+            raise PermissionError
+        docs = [
+            (i, c)
+            for i, c in enumerate(final.citations, 1)
+            if isinstance(c, DocumentSource)
+        ]
+        versions = {s.version_id for s in evidence if isinstance(s, DocumentSource)}
+        if versions and not await session.scalar(
+            text("SELECT agent.lock_answer_sources(CAST(:versions AS uuid[]))"),
+            dict(versions=list(versions)),
+        ):
+            raise PermissionError
+        repo = PostgresChatRepository(session, self.answer.cursor_key)
+        message = await repo.append_assistant(
+            claim.chat,
+            final.answer,
+            claim.execution,
+            answer_status=final.answer_status,
+            chunk_ids=tuple(c.chunk_id for _, c in docs),
+            citation_numbers=tuple(i for i, _ in docs),
+        )
+        for stored, (number, doc) in zip(message.citations, docs, strict=True):
+            source = stored.source
+            if not source or (
+                stored.citation_number,
+                source.document_id,
+                source.document_version_id,
+                source.chunk_id,
+            ) != (number, doc.document_id, doc.version_id, doc.chunk_id):
+                raise PermissionError
+        for number, citation in enumerate(final.citations, 1):
+            if isinstance(citation, MailSource):
+                if not state.connection:
+                    raise PermissionError
+                await session.execute(
+                    text("""
+                    INSERT INTO agent.mail_citations(tenant_id,user_id,message_id,citation_number,
+                        connection_id,connection_version,gmail_message_id,gmail_thread_id)
+                    VALUES(:t,:u,:message,:n,:connection,:v,:mail,:thread)
+                """),
+                    dict(
+                        t=claim.owner.tenant_id,
+                        u=claim.owner.user_id,
+                        message=message.id,
+                        n=number,
+                        connection=state.connection.id,
+                        v=state.connection.version,
+                        mail=citation.message_id,
+                        thread=citation.thread_id,
+                    ),
+                )
+        await session.execute(
+            text(
+                "UPDATE agent.executions SET llm_call_count=:calls,tool_call_count=:reads WHERE id=:id"
+            ),
+            dict(calls=state.iterations, reads=state.reads, id=claim.execution),
+        )
+        return message.id
+
     async def _finish(
         self,
         session: AsyncSession,
         claim: Claim,
-        answer: KnowledgeAnswer | None,
+        answer: KnowledgeAnswer | AgentState | None,
         error: str | None,
         *,
         recover: bool = False,
@@ -234,7 +413,15 @@ class KnowledgeWorker:
         elif row.elapsed >= 180:
             answer, error = None, "EXECUTION_TIMEOUT"
         message_id = None
-        if answer is not None:
+        if isinstance(answer, AgentState):
+            try:
+                async with session.begin_nested():
+                    message_id = await self._publish_agent(session, claim, answer)
+            except PermissionError:
+                error = "EVIDENCE_UNAVAILABLE"
+        elif answer is not None:
+            if claim.agent:
+                raise FenceLost
             try:
                 async with session.begin_nested():
                     versions = {c.document_version_id for c in answer.citations}
@@ -328,7 +515,8 @@ class KnowledgeWorker:
                 params,
             )
         if message_id:
-            await event(session, claim.execution, "retrieval.completed")
+            if not claim.agent:
+                await event(session, claim.execution, "retrieval.completed")
             await event(session, claim.execution, "message.completed", message_id)
         await event(session, claim.execution, "execution." + status.lower(), message_id)
         if not retry:
@@ -346,16 +534,30 @@ class KnowledgeWorker:
                 ),
             )
 
+    async def _execute(
+        self, claim: Claim, deadline: float
+    ) -> KnowledgeAnswer | AgentState:
+        if not claim.agent:
+            return await self.answer.execute(
+                claim.owner, claim.chat, claim.message, deadline=deadline
+            )
+        if not self.graph:
+            raise RuntimeError("Agent checkpoint configuration missing")
+        job = InteractiveJob(self.uow, claim)
+        # A previous process may still be releasing its session lock. The outer
+        # execution deadline and heartbeat bound this wait. No node ran on Busy.
+        while True:
+            try:
+                return await self.graph.run(claim.owner, claim.execution, job=job)
+            except Busy:
+                await asyncio.sleep(1)
+
     async def run(self, job: UUID) -> None:
         claim = await self.claim(job)
         if not claim:
             return
         deadline = asyncio.get_running_loop().time() + claim.seconds
-        task = asyncio.create_task(
-            self.answer.execute(
-                claim.owner, claim.chat, claim.message, deadline=deadline
-            )
-        )
+        task = asyncio.create_task(self._execute(claim, deadline))
         result = None
         error = None
         try:
@@ -364,6 +566,18 @@ class KnowledgeWorker:
                     if not await self.heartbeat(claim):
                         return
                 result = task.result()
+                if isinstance(result, AgentState):
+                    if result.waiting or result.dispatch:
+                        return
+                    if result.error or not result.final:
+                        error = {
+                            "deadline": "EXECUTION_TIMEOUT",
+                            "cancelled": "CANCELLED",
+                            "limit": "AGENT_LIMIT",
+                        }.get(result.error or "", "AGENT_FAILED")
+                        result = None
+        except FenceLost:
+            return
         except (LLMTimeout, TimeoutError):
             error = "LLM_TIMEOUT"
         except LLMError:
@@ -389,7 +603,7 @@ class KnowledgeWorker:
             async with self.uow.unscoped() as session:
                 ids = (
                     await session.scalars(
-                        text("SELECT * FROM infra.expired_knowledge_jobs(:after)"),
+                        text("SELECT * FROM infra.expired_interactive_jobs(:after)"),
                         {"after": after},
                     )
                 ).all()

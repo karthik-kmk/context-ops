@@ -1,26 +1,26 @@
 # Gmail OAuth for a controlled test account
 
-1. In a Google Cloud test project, enable the Gmail API. Configure [Google Auth Platform branding and audience](https://developers.google.com/workspace/guides/configure-oauth-consent). For an external app in Testing, add the controlled account to Test users. Under Data Access select only [gmail.readonly and gmail.compose](https://developers.google.com/workspace/gmail/api/auth/scopes). Both are restricted. The compose scope permits sending mail, so use a dedicated test account. This task only reads the account profile.
-2. Create a [Web application OAuth client](https://developers.google.com/identity/protocols/oauth2/web-server). Register exactly `http://localhost:8000/api/v1/integrations/gmail/callback` as an authorized redirect URI for local testing. Use HTTPS outside local development. Keep the same hostname when logging in and returning from Google.
+1. In a Google Cloud test project, enable the Gmail API. Configure [Google Auth Platform branding and audience](https://developers.google.com/workspace/guides/configure-oauth-consent). For an external app in Testing, add the controlled account to Test users. Under Data Access select only [gmail.readonly and gmail.compose](https://developers.google.com/workspace/gmail/api/auth/scopes). Both are restricted. The compose scope permits sending mail, so use a dedicated test account. The consent check reads the account profile. Keep ACTIONS_ENABLED=false throughout read verification.
+2. Create a [Web application OAuth client](https://developers.google.com/identity/protocols/oauth2/web-server). Register exactly `http://127.0.0.1:8000/api/v1/integrations/gmail/callback` as an authorized redirect URI for local testing. Use HTTPS outside local development. Keep the same hostname when logging in and returning from Google.
 3. Supply the following backend environment variables privately. Generate the key once with `python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"` in a private terminal. Save it outside the repository and database. Losing it makes existing ciphertext unreadable. Never paste secrets into tickets, logs or shell history.
 
 ```dotenv
 GMAIL_CLIENT_ID=<web client ID>
 GMAIL_CLIENT_SECRET=<web client secret>
 GMAIL_MASTER_KEY=<base64 key>
-GMAIL_REDIRECT_URI=http://localhost:8000/api/v1/integrations/gmail/callback
-AUTH_ALLOWED_ORIGINS=["http://localhost:5173"]
+GMAIL_REDIRECT_URI=http://127.0.0.1:8000/api/v1/integrations/gmail/callback
+AUTH_ALLOWED_ORIGINS='["http://127.0.0.1:5173"]'
 ```
 
 Keep the existing tenant, CSRF and database settings. For local HTTP only, use `CONTEXTOPS_ENV=local` and `AUTH_ALLOW_INSECURE_COOKIE=true`. The first allowed origin is the fixed frontend destination. Disable query-string logging at every proxy and keep Uvicorn access logging off. Leaving all four Gmail variables empty disables OAuth.
 
 ## Operator verification
 
-After starting the configured services manually, sign in as an active employee. From the allowed frontend origin in that browser run the following without printing the authorization URL.
+After starting the configured services manually, sign in as an active employee. From the normal Vite frontend at `http://127.0.0.1:5173` in that browser run the following without printing the authorization URL.
 
 ```js
 await (async () => {
-  const api = "http://localhost:8000/api/v1";
+  const api = "/api/v1";
   const credentials = "include";
   const csrf = await fetch(api + "/auth/csrf", { credentials });
   const response = await fetch(api + "/integrations/gmail/connect", {
@@ -52,7 +52,7 @@ For disposable verification without Google credentials run
 With Gmail configured, sign in and run the following from the allowed frontend origin. Expect one Gmail item with status `NOT_CONNECTED` before consent or `CONNECTED` after consent. No credential fields should appear. Keep private mailbox metadata out of shared logs.
 
 ```js
-const api = "http://localhost:8000/api/v1";
+const api = "/api/v1";
 const credentials = "include";
 const integrations = () => fetch(api + "/integrations", {credentials}).then(r => r.json());
 (await integrations()).items.map(item => item.status)
@@ -77,7 +77,7 @@ Valkey serializes consent and revocation for one employee separately from refres
 
 This check needs no Google account. Use a trusted local Docker host only. The internal Compose network isolates plaintext HTTP but offers no encryption against a privileged host or network peer. Require authenticated TLS and encrypted database transport before production or real token delegation. Never enable request header or body logging.
 
-Set distinct random `CONTEXTOPS_MCP_PASSWORD` and `MCP_DISCOVERY_TOKEN` values in the ignored `.env` (generate each privately with `openssl rand -hex 32`). Run provisioning before V021 even when upgrading. Without a configured password a newly created MCP role stays NOLOGIN. Generate the key pair once in a private directory with restricted permissions. Keep existing keys on restart. Only the backend receives the private file through the Gmail override. Allow its UID 10001 to read that file and UID 10002 to read the public file.
+Set distinct random `CONTEXTOPS_MCP_PASSWORD` and `MCP_DISCOVERY_TOKEN` values in the ignored `.env` (generate each privately with `openssl rand -hex 32`). Run provisioning before migrating through V027, including on upgrades. Without a configured password a newly created MCP role stays NOLOGIN. Generate the key pair once in a private directory with restricted permissions. Keep existing keys on restart. The Gmail override mounts the private key in the backend. The agent override also mounts it in the interactive and optional action workers. MCP receives only the public key. Allow its UID 10001 to read that file and UID 10002 to read the public file.
 
 ```powershell
 New-Item -ItemType Directory secrets -ErrorAction Stop
@@ -102,7 +102,7 @@ Expect 401 followed by ContextOps Gmail server information. No MCP host port is 
 
 ## Execution-scoped Gmail reads
 
-Use `docker compose -f compose.yaml -f compose.gmail.yaml --profile gmail up -d --build backend gmail-mcp` for the local integration. The override enables the backend signer. The service listens on the private PostgreSQL network interface and uses a separate egress bridge for Gmail HTTPS. The public inbox keeps its existing authenticated session path.
+Start PostgreSQL and Valkey and complete [provisioning through V027](../README.md#local-operator-startup-through-v027) first. Use `docker compose -f compose.yaml -f compose.gmail.yaml --profile gmail up -d --build backend gmail-mcp` for the API signer and MCP service. The service listens on the internal network shared with PostgreSQL and uses a separate egress bridge for Gmail HTTPS. The public inbox keeps its existing authenticated session path. For agent reads also include the retrieval and agent overlays, interactive worker and dispatcher as shown in the integrated startup guide.
 
 With a controlled connected account and a verified running execution, obtain `gateway = gmail.agent_mail.for_execution(owner, execution_id)` inside the backend. Call `await gateway.list_messages(owner, query="in:inbox", limit=2)`, then use one returned item with `await gateway.get_message(owner, item.id)` and `await gateway.get_thread(owner, item.thread_id)`. Expect owner-only summaries, plain text and attachment metadata. An inactive execution or stale connection must prevent release of results. Never print mailbox content or access headers.
 
@@ -112,4 +112,4 @@ The allowlist contains only `search_emails`, `get_email` and `get_email_thread`.
 
 - With operator-configured OAuth and a controlled account, verify consent, all three authorized reads, pagination and the existing inbox endpoints. Use protected transport for real tokens. Confirm invalid or replayed grants fail before Gmail access and disconnected accounts cannot read mail. Perform no Gmail writes.
 - Verify authenticated production TLS and encrypted database transport separately. Local Compose uses plaintext HTTP.
-- Run full regression and complete outstanding manual checks from earlier stages, including the [Stage 09 Gmail checks](../tasks/stage-09/TASK-09.05.md). The Stage 10 fixture and disposable database results cover only their focused scenarios.
+- Use the [integrated Stage 15 checklist](../README.md#outstanding-stage-15-verification) for regression and separately authorized write checks. Include the [Stage 09 Gmail checks](../tasks/stage-09/TASK-09.05.md). The Stage 10 fixture and disposable database results cover only their focused scenarios.

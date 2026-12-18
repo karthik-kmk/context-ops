@@ -1,8 +1,95 @@
 # ContextOps
 
-ContextOps is a planned enterprise knowledge and Gmail assistant. Employees will be able to search company documents, understand Gmail conversations, and prepare replies grounded in company knowledge. Every Gmail write will require explicit employee approval.
+ContextOps supports document search, knowledge conversations and Gmail agent workflows. Every Gmail write, including draft creation, requires approval of the exact action version. Delivery defaults to disabled.
 
-The repository currently contains the project foundation and design documents. The FastAPI backend skeleton runs locally.
+## Local operator startup through V027
+
+Use PowerShell at the repository root with Docker Desktop in Linux container mode.
+The stage-specific examples below describe individual checks. Use **V027** for
+the integrated stack, even where an older example names its original migration.
+
+1. Follow [local infrastructure](#local-docker-infrastructure) to create the ignored
+   `.env` only if missing. Set distinct database passwords for PostgreSQL, migrator,
+   app, worker and maintenance. Configure dispatcher, checkpointer and MCP passwords
+   before provisioning if using those roles. Keep existing credentials on upgrades.
+2. Use the [browser settings](#connect-the-normal-frontend-to-the-local-identity-api)
+   for tenant, CSRF secret, allowed origin and local cookies. Use
+   `http://127.0.0.1:5173` in Vite and the browser. Vite proxies `/api/v1` to
+   `http://127.0.0.1:8000`. For OAuth register that API host with the exact
+   [callback path and Google test client settings](docs/GMAIL_OAUTH.md).
+   Leave the four Gmail settings empty together when unused.
+3. Follow [provisioning](#provision-database-roles-and-run-flyway). Inspect
+   Flyway info before applying approved migrations. Expect successful validation
+   through V027 and no pending migrations. Compose gates backend, MCP, workers,
+   dispatcher and maintenance on successful Flyway exit. Starting these services
+   can apply pending migrations. Provisioning is a separate operator step.
+4. [Bootstrap the first administrator](#bootstrap-the-first-administrator) on a
+   fresh installation and [start Vite](#frontend-startup). Check both API probes
+   below. Add only the services needed for the intended review.
+
+| Capability | Compose selection and prerequisites |
+| --- | --- |
+| API and browser | Base `compose.yaml`, PostgreSQL, Valkey and backend. Native API startup alone cannot reach Compose-only Valkey. |
+| Document ingestion | [Provision Docling and BGE](#enable-local-ingestion) under `INGESTION_MODELS_HOST` mounted read-only at `/models`. Use `ingestion-runtime`, `INGESTION_ENABLED=true`, `ingestion-worker` (worker profile, ingestion queue) and dispatcher. |
+| Search and chat | Add `compose.retrieval.yaml` with [verified BGE and optional MiniLM directories](#run-the-local-knowledge-search-api) mounted read-only at `/retrieval/bge` and `/retrieval/minilm`. For chat configure [host Ollama](docs/OLLAMA.md), reachable from containers, and `INTERACTIVE_ENABLED=true`. The interactive profile consumes the interactive queue. AGENT needs the checkpointer login. |
+| Delivery | The dispatcher profile runs `outbox-dispatcher`. It checks PostgreSQL and Valkey and publishes enabled work only while the corresponding worker readiness key is fresh. Enabling a queue can release older work. |
+| Maintenance | The worker profile also includes `maintenance`. It polls PostgreSQL directly every minute after each batch, independently of ingestion and Celery. It shares `document_data` with the API and ingestion worker. Starting it permits physical deletion and retention cleanup. Select services explicitly to omit it. |
+| Gmail reads | Follow [private MCP setup](docs/GMAIL_OAUTH.md#private-gmail-mcp-initialization-stage-10). Add `compose.gmail.yaml` for the API signer and `compose.agent.yaml` after retrieval for worker Gmail access. The gmail profile runs `gmail-mcp` with no published port. It binds on the internal gmail network and uses a separate egress bridge. |
+| Action delivery | Leave `ACTIONS_ENABLED=false` and omit the actions profile. Only the dedicated action worker consumes the actions queue. Approved agent resumes use the interactive queue. See [controlled verification](#stage-1203-action-delivery). |
+
+For an integrated **local fixture** review after configuring the above mounts,
+keys, credentials and ingestion/interactive flags, use the same file order for
+each command. Review the data eligible for cleanup before including maintenance.
+Use quiet validation to avoid printing interpolated secrets.
+
+```powershell
+$env:ACTIONS_ENABLED = 'false'
+$stack = @('-f','compose.yaml','-f','compose.retrieval.yaml','-f','compose.gmail.yaml','-f','compose.agent.yaml',
+           '--profile','worker','--profile','interactive','--profile','dispatcher','--profile','gmail')
+docker compose @stack config --quiet
+docker compose @stack up -d --build postgres valkey backend gmail-mcp ingestion-worker interactive-worker outbox-dispatcher maintenance
+docker compose @stack ps -a
+curl.exe -i http://127.0.0.1:8000/health/live
+curl.exe -i http://127.0.0.1:8000/health/ready
+```
+
+Stop on any failed command. Expect Flyway to exit 0. Compose probes liveness
+(`200 ok`). Readiness requires bounded PostgreSQL and Valkey probes
+(`200 ready` or `503 not_ready`). Neither proves worker, model, Google or MCP
+availability. Check worker queue banners, dispatcher activity, MCP discovery
+and `maintenance_completed` separately. Keep access logging disabled and use
+request IDs, route templates and job IDs for diagnosis. Never share OAuth query
+strings, headers, prompts, document text or mail bodies.
+
+For shutdown stop submissions and run `docker compose @stack stop outbox-dispatcher`,
+then `docker compose @stack stop --timeout 60`. The timeout bounds the grace
+period. Worker thread joins have no independent deadline. Forced termination
+can interrupt work. Restart with the same configuration and volumes. Check
+expired claims and lost queued jobs in PostgreSQL. Never republish an uncertain
+external write. A disabled dispatcher does not revoke an existing approval.
+
+### Outstanding Stage 15 verification
+
+- Exercise login, password change, owner isolation, uploads, search, chat,
+  cancellation, durable SSE reconnect and approval screens in a browser.
+  R1 uses committed SSE events. Provisional token streaming is deferred.
+- Measure cold and warm model latency and evaluate retrieval, citations,
+  abstention and agent quality separately from deterministic regression.
+- Complete the final lock-wait integration checks with competing transactions
+  on the same job and action. Release the lock after lease expiry and verify
+  the stale claim cannot commit or issue another write. Exercise shutdown and
+  broker loss, then run full regression. Expect unauthorized access to fail closed.
+- On disposable fixtures check one-hour deleted-document grace, one-day orphan
+  grace, active sources, citations, duplicate cleanup and retries. Verify expired
+  sessions, OAuth states, 24-hour post-expiry grant retention, terminal checkpoints
+  (24 hours), events (7 days), resolved payloads (30 days), metadata and audit
+  (90 days). Preserve suspended work, unresolved attempts and required references.
+- Verify authenticated TLS for MCP, encrypted database transport and production
+  HTTPS/cookies before real token delegation. Local plaintext is for fixtures.
+  With a controlled account verify consent, refresh, reads, pagination, disconnect,
+  denial and replay protection. Separately authorize each exact draft, send and
+  reply. Verify provider IDs, audit, deterministic confirmation and read-only
+  reconciliation after ambiguous results. Never infer delivery from acceptance.
 
 ### Document source storage
 
@@ -11,8 +98,8 @@ The Linux backend uses the private `document_data` Compose volume mounted at
 and GID 10001. Keep the named volume when replacing containers. For a native
 Linux backend, create a directory outside the checkout with mode `0700` owned
 by the runtime user and set `DOCUMENT_STORAGE_ROOT` to its absolute path. Use
-the Linux container for document storage on Windows. This task adds no HTTP
-file-serving route.
+the Linux container for document storage on Windows. Use the authenticated
+document download endpoint. Keep the storage directory private.
 
 PDF storage enforces the 25,000,000-byte limit and signature during upload.
 Structural, encryption, page-count, and text checks run separately for
@@ -123,6 +210,11 @@ WHERE resource_id IN (:'ready', :'failed') ORDER BY created_at;
 Expect delete to return 204 and both subsequent reads to return 404. Expect the
 retry to keep version one at generation two, the deleted document's staged
 reindex to be cancelled, and one pending cleanup job and matching outbox event.
+For the separate Stage 15 retention review, use a disposable stack with
+`maintenance` running. After the grace period, expect the cleanup job to reach
+`SUCCEEDED`, the source and chunks to disappear, and citation version references
+to remain. Repeat the check after another poll. A live document belonging to
+another owner must remain unchanged. Inspect counts and statuses only.
 Exit the disposable operator shell with `exit 0` to remove its volumes.
 
 ### Review document upload
@@ -292,7 +384,7 @@ From the repository root, open the ignored file with `notepad.exe .env`. Keep th
 
 ```powershell
 docker compose config --quiet
-docker compose up -d --wait postgres
+docker compose up -d --wait postgres valkey
 docker compose run --rm db-provision
 docker compose run --rm flyway info
 docker compose run --rm flyway migrate
@@ -329,11 +421,9 @@ With the default INFO logging, a successful startup reports `ready` and a
 normal stop reports `Warm shutdown`.
 
 The worker uses a child-local async loop and a lazy PostgreSQL pool sized 2
-plus 1 overflow. The queue definitions reserve `interactive`, `actions` and
-`maintenance` for later workers. The JSON task argument contract is
-`{"schema_version": 1, "job_id": "<job UUID>"}`. Stage
-05.01 registers no business tasks or dispatcher, so existing PostgreSQL jobs
-and outbox rows stay pending until their handlers and dispatch are implemented.
+plus 1 overflow. The JSON task argument contract is
+`{"schema_version": 1, "job_id": "<job UUID>"}`. The ingestion worker
+consumes ingestion and reindex jobs. The dispatcher publishes queued work.
 
 To check the effect on an idle local stack, compare the intake job counts
 before startup and after shutdown:
@@ -342,7 +432,8 @@ before startup and after shutdown:
 docker compose exec -T postgres psql -X -U contextops_admin -d contextops -c "SELECT status, count(*) FROM infra.jobs WHERE queue_name = 'ingestion' GROUP BY status ORDER BY status"
 ```
 
-Expect matching counts while the API and other producers are idle. To test
+Expect matching counts when there is no eligible backlog or expired work
+and the API and other producers are idle. To test
 configuration validation, run
 `docker compose run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD= ingestion-worker`
 and expect a settings error before the worker connects to the broker.
@@ -361,7 +452,7 @@ The harness removes its own Compose containers, images and volumes.
 
 ### Ingestion delivery and outbox dispatcher
 
-With ingestion disabled, the service checks its PostgreSQL and Valkey
+With all delivery flags disabled, the service checks its PostgreSQL and Valkey
 connections, reports `ingestion_dispatch_gated`, and waits for shutdown.
 With ingestion enabled, it requires a current worker readiness signal before
 claiming outbox rows.
@@ -1543,10 +1634,11 @@ npm run dev -- --config tests/browser/vite.config.ts
 
 For final project review, use the normal authenticated frontend at
 `http://127.0.0.1:5173/knowledge` with the backend running and Flyway applied
-through V018. Follow the local identity setup below. As an admin, review both
+through V027. Follow the local identity setup below. As an admin, review both
 visibility views, upload a synthetic PDF, inspect detail and history, download
-the original, and confirm deletion. An upload stays PENDING until ingestion
-is implemented. Check that a second account sees company documents and its own
+the original, and confirm deletion. With ingestion disabled, new uploads stay
+PENDING. With the dispatcher and ingestion worker enabled, verify that a valid
+text PDF reaches READY. Check that a second account sees company documents and its own
 private documents. Company management controls are available to admins, and
 another user's private document link returns unavailable.
 
@@ -1606,7 +1698,7 @@ If role provisioning has never been run on this volume, run
 docker compose run --rm flyway info
 ```
 
-The Stage 04 document APIs require migrations through V018. If info shows
+The integrated stack requires migrations through V027. If info shows
 pending migrations, review them and apply them only with operator approval.
 If all approved migrations are already applied, skip the migrate command.
 
@@ -1618,7 +1710,7 @@ docker compose up -d --build --wait backend
 curl.exe -i http://127.0.0.1:8000/health/ready
 ```
 
-Expect successful validation at V018 or a later approved version, no pending
+Expect successful validation at V027, no pending
 migrations, and readiness HTTP 200. The backend starts after the Flyway gate
 succeeds and connects as `contextops_app`. The persistent volume stays in
 place.
@@ -1743,7 +1835,7 @@ for the disposable worker checks with fake inference and Gmail reads. The tests
 use the interactive queue and restricted worker, dispatcher and checkpoint logins.
 
 For later manual testing, configure a distinct `CONTEXTOPS_CHECKPOINTER_PASSWORD`
-before role provisioning and apply Flyway through V023. The interactive worker
+before role provisioning and apply Flyway through V027. The interactive worker
 needs that login for AGENT jobs. For Gmail reads, layer `compose.gmail.yaml` and
 `compose.agent.yaml` after `compose.yaml` and `compose.retrieval.yaml` and enable
 the gmail profile with the configured local keys and OAuth credentials.
@@ -1753,7 +1845,7 @@ Submit a message in an AGENT conversation and follow the same Location and SSE
 cursor flow. Expect tool activity and either a committed answer or an
 `execution.awaiting_approval` event. In the latter case, reload execution detail
 to check `pending_action_id`. The interactive job has finished while the action
-remains pending. Approval mutations and Gmail dispatch are deferred to Stage 12.
+remains pending. Approval and delivery are separate operations described below.
 
 
 ### Stage 12.01 action review
@@ -1761,7 +1853,7 @@ remains pending. Approval mutations and Gmail dispatch are deferred to Stage 12.
 Run `powershell.exe -NoProfile -File tests/integration/verify_database_transactions.ps1 -ActionVerification`
 from the repository root for the disposable PostgreSQL, Flyway and fake mailbox checks.
 
-After migrating through V024, sign in with an employee session and connect Gmail.
+After migrating through V027, sign in with an employee session and connect Gmail.
 Use the session CSRF token and allowed Origin for mutations. In Swagger, POST
 `/api/v1/actions` with a fresh Idempotency-Key and this example.
 
@@ -1789,7 +1881,7 @@ For disposable verification build the local development image once with
 `powershell.exe -NoProfile -File tests/integration/verify_database_transactions.ps1 -ActionWorkerVerification`.
 The suite uses restricted roles, local checkpoints, a fake model and mock Gmail.
 
-For Stage 15, apply Flyway through V026 and use the existing Gmail, retrieval and
+For separately authorized Stage 15 write checks, apply Flyway through V027 and use the existing Gmail, retrieval and
 agent overlays with `compose.yaml`. Configure OAuth, worker and checkpoint passwords,
 the MCP key pair and discovery token as in the agent setup. Enable the `gmail`,
 `interactive`, `dispatcher` and `actions` profiles, `INTERACTIVE_ENABLED=true` and
@@ -1803,7 +1895,7 @@ agent proposal resumes its checkpoint and schedules one action. Gmail acceptance
 does not confirm recipient delivery. Cancelled or rejected proposals must not send.
 
 An expired dispatch or ambiguous result becomes UNCERTAIN. Read-only checks run
-after 30, 120 and 600 seconds while eligible. The owner can POST an empty body to
+with successive delays of 30, 120, 600, 1200 and 2400 seconds while eligible. The owner can POST an empty body to
 `/api/v1/actions/{id}/reconcile` with CSRF and Origin (202, existing work coalesces).
 The worker calls the signed private `/internal/reconcile` endpoint outside tool
 discovery. A unique verified Gmail match can confirm success. Missing, conflicting

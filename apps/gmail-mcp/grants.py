@@ -10,7 +10,16 @@ import jwt
 import psycopg
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
-from gmail_read.writes import WRITES, Email, MessageID, WriteName, payload_hash
+from gmail_read.writes import (
+    SCHEMAS,
+    WRITES,
+    Address,
+    Check,
+    Email,
+    MessageID,
+    WriteName,
+    payload_hash,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -46,12 +55,21 @@ class WriteGrant(Claims):
     approval_expires_at: int
 
 
+class CheckGrant(Claims):
+    operation: Literal["reconcile_action"]
+    action_id: UUID
+    action_version_id: UUID
+    operation_key: UUID
+    rfc_message_id: MessageID
+    account: Address
+
+
 class Ledger(Protocol):
-    async def consume(self, grant: ReadGrant | WriteGrant) -> None: ...
+    async def consume(self, grant: ReadGrant | WriteGrant | CheckGrant) -> None: ...
 
 
 class PostgresLedger:
-    async def consume(self, grant: ReadGrant | WriteGrant) -> None:
+    async def consume(self, grant: ReadGrant | WriteGrant | CheckGrant) -> None:
         async with await psycopg.AsyncConnection.connect(
             host="postgres",
             dbname="contextops",
@@ -77,7 +95,7 @@ class PostgresLedger:
                     grant.connection_id,
                     grant.connection_version,
                     grant.execution_id,
-                    grant.action_id if isinstance(grant, WriteGrant) else None,
+                    grant.action_id if not isinstance(grant, ReadGrant) else None,
                     grant.operation,
                     bytes.fromhex(grant.payload_hash),
                     grant.iat,
@@ -111,13 +129,21 @@ class Verifier:
             raise PermissionError
         return grant
 
+    async def authorize_check(
+        self, signed: str, token: str, check: Check
+    ) -> CheckGrant:
+        grant = await self._consume(signed, token, "reconcile_action", check)
+        if not isinstance(grant, CheckGrant):
+            raise PermissionError
+        return grant
+
     async def _consume(
         self,
         signed: str,
         token: str,
         operation: str,
-        normalized: dict[str, str | int | None] | Email,
-    ) -> ReadGrant | WriteGrant:
+        normalized: dict[str, str | int | None] | Email | Check,
+    ) -> ReadGrant | WriteGrant | CheckGrant:
         try:
             claims = jwt.decode(
                 signed,
@@ -126,8 +152,19 @@ class Verifier:
                 issuer="contextops-backend",
                 audience="contextops-gmail-mcp",
             )
-            grant: ReadGrant | WriteGrant
-            if isinstance(normalized, Email):
+            grant: ReadGrant | WriteGrant | CheckGrant
+            if isinstance(normalized, Check):
+                grant = CheckGrant.model_validate_json(json.dumps(claims))
+                email = SCHEMAS[normalized.action_type].model_validate(
+                    normalized.payload
+                )
+                digest = payload_hash(
+                    normalized.action_type,
+                    grant.connection_id,
+                    grant.connection_version,
+                    email.model_dump(exclude_none=True),
+                )
+            elif isinstance(normalized, Email):
                 grant = WriteGrant.model_validate_json(json.dumps(claims))
                 if grant.approval_expires_at <= time.time():
                     raise ValueError

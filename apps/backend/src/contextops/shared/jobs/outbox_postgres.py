@@ -1,4 +1,5 @@
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from contextops.shared.database import UnitOfWork
 from contextops.shared.jobs.application import Publication
@@ -8,7 +9,8 @@ _CLAIM = text("""
         SELECT e.id, j.correlation_id
         FROM infra.outbox_events AS e
         JOIN infra.jobs AS j ON (j.tenant_id, j.id) = (e.tenant_id, e.job_id)
-        WHERE j.queue_name = :queue AND j.status IN ('PENDING', 'QUEUED', 'RETRY_WAIT')
+        WHERE ((j.queue_name = :queue AND j.job_type <> 'AGENT_RESUME')
+               OR (:queue='resume' AND j.job_type='AGENT_RESUME' AND j.queue_name='interactive')) AND j.status IN ('PENDING', 'QUEUED', 'RETRY_WAIT')
           AND j.attempt_count < j.max_attempts AND j.available_at <= statement_timestamp()
           AND e.job_attempt = j.attempt_count AND e.payload ->> 'schema_version' = '1'
           AND (
@@ -65,7 +67,8 @@ _RETIRE = text("""
     WITH obsolete AS (
         SELECT e.id FROM infra.outbox_events AS e
         JOIN infra.jobs AS j ON (j.tenant_id, j.id) = (e.tenant_id, e.job_id)
-        WHERE j.queue_name = :queue
+        WHERE ((j.queue_name = :queue AND j.job_type <> 'AGENT_RESUME')
+               OR (:queue='resume' AND j.job_type='AGENT_RESUME' AND j.queue_name='interactive'))
           AND (j.status IN ('CANCELLED', 'FAILED', 'SUCCEEDED') OR e.job_attempt < j.attempt_count)
           AND (e.status = 'PENDING'
                OR (e.status = 'PUBLISHING' AND e.lease_expires_at <= statement_timestamp()))
@@ -84,8 +87,16 @@ class PostgresOutbox:
         self._uow = uow
         self._queue = queue
 
+    async def _scope(self, session: AsyncSession) -> None:
+        if self._queue in ("resume", "actions"):
+            await session.execute(
+                text("SELECT set_config('app.action_queue',:queue,true)"),
+                dict(queue="interactive" if self._queue == "resume" else "actions"),
+            )
+
     async def claim(self, *, include_lost: bool = False) -> list[Publication]:
         async with self._uow.unscoped() as session:
+            await self._scope(session)
             if include_lost:
                 await session.execute(_RETIRE, {"queue": self._queue})
             result = await session.execute(
@@ -101,6 +112,7 @@ class PostgresOutbox:
             "job_attempt": claim.job_attempt,
         }
         async with self._uow.unscoped() as session:
+            await self._scope(session)
             # Match deletion's job-before-outbox order and never regress an owner.
             queueable = await session.scalar(_LOCK_QUEUEABLE_JOB, params)
             acknowledged = await session.scalar(_ACK, params)
@@ -110,6 +122,7 @@ class PostgresOutbox:
 
     async def defer(self, claim: Publication, delay: float) -> bool:
         async with self._uow.unscoped() as session:
+            await self._scope(session)
             return (
                 await session.scalar(
                     _DEFER,

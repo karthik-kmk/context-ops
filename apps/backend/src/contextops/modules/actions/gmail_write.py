@@ -23,12 +23,14 @@ from contextops.modules.integrations.mcp_client import (
 )
 from contextops.modules.integrations.tokens import Access
 from contextops.shared.database import AuthorizationContext
-from gmail_read.contracts import Error
+from gmail_read.contracts import Error, Success
 from gmail_read.provider import OVERALL
 from gmail_read.writes import (
     WRITE_TOOLS,
     WRITES,
+    Check,
     Created,
+    Match,
     MessageID,
     Sent,
     WriteName,
@@ -77,7 +79,7 @@ class GmailWriter:
     discovery: SecretStr
 
     async def _authorize(
-        self, attempt: Attempt, access: Access
+        self, attempt: Attempt, access: Access, *, checking: bool = False
     ) -> tuple[WriteName, dict[str, object], SecretStr]:
         owner = attempt.owner
         params = dict(
@@ -91,20 +93,23 @@ class GmailWriter:
             x=attempt.attempt_id,
             claim=attempt.claim_token,
             jti=uuid4(),
+            checking=checking,
+            kind="ACTION_RECONCILIATION" if checking else "ACTION_EXECUTION",
         )
         async with self.issuer.uow.authenticated(owner) as db:
             if not await db.scalar(
                 text("SELECT identity.lock_active_dispatch_owner()")
             ):
                 raise PermissionError
-            if not await db.scalar(
-                text("""SELECT 1 FROM integrations.connections
+            account = await db.scalar(
+                text("""SELECT provider_email FROM integrations.connections
                 WHERE id=:c AND tenant_id=:t AND user_id=:u AND provider='GMAIL'
                 AND status='CONNECTED' AND connection_version=:cv FOR SHARE"""),
                 params,
-            ):
+            )
+            if not account:
                 raise PermissionError
-            if attempt.execution_id:
+            if attempt.execution_id and not checking:
                 if not await db.scalar(
                     text("""SELECT 1 FROM agent.conversations c JOIN agent.executions e ON e.conversation_id=c.id
                     WHERE e.id=:e AND e.tenant_id=:t AND e.user_id=:u AND c.mode='AGENT'
@@ -129,14 +134,14 @@ class GmailWriter:
                   AND p.payload_hash=v.payload_hash AND p.approved_by_user_id=a.user_id
                 JOIN actions.action_attempts x ON x.action_id=a.id AND x.action_version_id=v.id AND x.approval_id=p.id
                 JOIN infra.jobs j ON j.resource_id=a.id AND j.tenant_id=a.tenant_id AND j.owner_user_id=a.user_id
-                WHERE a.id=:a AND a.tenant_id=:t AND a.user_id=:u AND a.status='EXECUTING'
+                WHERE a.id=:a AND a.tenant_id=:t AND a.user_id=:u AND (a.status='EXECUTING' AND NOT :checking OR a.status='UNCERTAIN' AND :checking)
                   AND a.connection_id=:c AND a.connection_version=:cv AND a.execution_id IS NOT DISTINCT FROM CAST(:e AS uuid)
                   AND v.id=:v AND v.payload_schema_version=1 AND p.decision='APPROVED'
                   AND p.decided_at BETWEEN a.created_at AND clock_timestamp()
-                  AND p.valid_until<=a.expires_at AND p.valid_until>clock_timestamp()
-                  AND x.id=:x AND x.status='DISPATCHING' AND x.dispatch_started_at IS NOT NULL
-                  AND x.completed_at IS NULL AND x.mcp_grant_jti IS NULL
-                  AND j.queue_name='actions' AND j.job_type='ACTION_EXECUTION'
+                  AND p.valid_until<=a.expires_at AND (:checking OR p.valid_until>clock_timestamp())
+                  AND x.id=:x AND x.dispatch_started_at IS NOT NULL
+                  AND ((NOT :checking AND x.status='DISPATCHING' AND x.completed_at IS NULL AND x.mcp_grant_jti IS NULL) OR (:checking AND x.status='UNCERTAIN'))
+                  AND j.queue_name='actions' AND j.job_type=:kind
                   AND j.status='RUNNING' AND j.claim_token=:claim AND j.lease_expires_at>clock_timestamp()
                 FOR UPDATE OF a,x,j
             """),
@@ -162,7 +167,11 @@ class GmailWriter:
             now = int(time.time())
             expiry = int(row.valid_until.timestamp())
             token = access.token.get_secret_value()
-            if not token or digest != row.payload_hash.hex() or expiry <= now:
+            if (
+                not token
+                or digest != row.payload_hash.hex()
+                or (not checking and expiry <= now)
+            ):
                 raise PermissionError
             signed = SecretStr(
                 jwt.encode(
@@ -177,7 +186,7 @@ class GmailWriter:
                         execution_id=str(attempt.execution_id)
                         if attempt.execution_id
                         else None,
-                        operation=operation,
+                        operation="reconcile_action" if checking else operation,
                         action_id=str(attempt.action_id),
                         action_version_id=str(attempt.version_id),
                         operation_key=str(row.operation_key),
@@ -189,12 +198,18 @@ class GmailWriter:
                         jti=str(params["jti"]),
                         iat=now,
                         exp=now + 60,
-                        approval_expires_at=expiry,
+                        **(
+                            {"account": account}
+                            if checking
+                            else {"approval_expires_at": expiry}
+                        ),
                     ),
                     self.issuer.key,
                     algorithm="RS256",
                 )
             )
+            if checking:
+                return operation, payload, signed
             # Fence duplicate callers before releasing the locks. A new attempt needs worker policy.
             await db.execute(
                 text(
@@ -203,6 +218,46 @@ class GmailWriter:
                 params,
             )
         return operation, payload, signed
+
+    async def reconcile(self, attempt: Attempt) -> Outcome:
+        """This transport can only call the fixed, worker-only read endpoint."""
+        try:
+            async with asyncio.timeout(OVERALL):
+                access = await self.tokens.access(attempt.owner)
+                await self.tokens.verify(attempt.owner, access)
+                op, payload, grant = await self._authorize(
+                    attempt, access, checking=True
+                )
+                request = httpx.Request(
+                    "POST",
+                    "http://gmail-mcp:8000/internal/reconcile",
+                    headers={
+                        "Authorization": "Bearer " + grant.get_secret_value(),
+                        "X-Gmail-Access-Token": access.token.get_secret_value(),
+                        "X-Request-ID": str(uuid4()),
+                    },
+                    json=Check(action_type=WRITES[op], payload=payload).model_dump(),
+                )
+                try:
+                    response = await self.pool.handle_async_request(request)
+                    try:
+                        if response.status_code != 200:
+                            return UNKNOWN
+                        match = (
+                            Success[Match]
+                            .model_validate_json(await response.aread())
+                            .data.match
+                        )
+                    finally:
+                        await response.aclose()
+                finally:
+                    request.headers.pop("Authorization", None)
+                    request.headers.pop("X-Gmail-Access-Token", None)
+                if match and isinstance(match, Created) == (op == "create_draft"):
+                    return Outcome("CONFIRMED", provider=match)
+        except Exception:
+            return UNKNOWN
+        return UNKNOWN
 
     async def dispatch(self, attempt: Attempt) -> Outcome:
         transport = None

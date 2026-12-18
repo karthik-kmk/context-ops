@@ -17,6 +17,7 @@ param(
     [switch]$RealOllama,
     [string]$RetrievalImage,
     [switch]$GraphVerification,
+    [switch]$ActionWorkerVerification,
     [switch]$WriteGrantVerification,
     [switch]$ActionVerification,
     [switch]$AgentVerification,
@@ -210,7 +211,8 @@ $passwordKeys = @('POSTGRES_PASSWORD', 'CONTEXTOPS_MIGRATOR_PASSWORD', 'CONTEXTO
                   'CONTEXTOPS_WORKER_PASSWORD', 'CONTEXTOPS_MAINTENANCE_PASSWORD')
 if ($GraphVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_CHECKPOINTER_PASSWORD' }
 if ($ActionVerification -or $DeliveryVerification -or $ChatVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_DISPATCHER_PASSWORD' }
-if ($WriteGrantVerification) {
+if ($WriteGrantVerification -or $ActionWorkerVerification) {
+    if ($ActionWorkerVerification) { $passwordKeys += @('CONTEXTOPS_CHECKPOINTER_PASSWORD','CONTEXTOPS_DISPATCHER_PASSWORD') }
     $passwordKeys += 'CONTEXTOPS_MCP_PASSWORD'
     # Use the local development image with current sources mounted read-only.
     $override = $override.Replace('  backend-dev:', @"
@@ -245,8 +247,12 @@ try {
     }
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info
-    if ($WriteGrantVerification) {
+    if ($WriteGrantVerification -or $ActionWorkerVerification) {
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
+        if ($ActionWorkerVerification) {
+            Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_CHECKPOINTER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_MCP_PASSWORD -v ./apps/backend/src:/app/src:ro -v ./apps/backend/tests:/app/tests:ro -v ./apps/gmail-mcp:/app/mcp:ro backend-dev pytest -q -p no:cacheprovider --tb=short tests/integration/test_action_worker.py
+            return
+        }
         Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_MCP_PASSWORD -v ./apps/backend/src:/app/src:ro -v ./apps/backend/tests:/app/tests:ro -v ./apps/gmail-mcp:/app/mcp:ro backend-dev pytest -q -p no:cacheprovider --tb=short tests/integration/test_write_grants.py
         return
     }

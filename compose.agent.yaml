@@ -3,6 +3,41 @@ services:
   interactive-worker:
     networks: [default, gmail]
     environment:
+      ACTIONS_ENABLED: ${ACTIONS_ENABLED:-false}
+      MCP_SIGNING_KEY_PATH: /run/mcp-private.key
+      MCP_DISCOVERY_TOKEN: ${MCP_DISCOVERY_TOKEN:-}
+      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
+      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
+      GMAIL_MASTER_KEY: ${GMAIL_MASTER_KEY:-}
+      GMAIL_REDIRECT_URI: ${GMAIL_REDIRECT_URI:-}
+    volumes:
+      - ./secrets/mcp-private.key:/run/mcp-private.key:ro
+  outbox-dispatcher:
+    environment:
+      ACTIONS_ENABLED: ${ACTIONS_ENABLED:-false}
+  action-worker:
+    profiles: ["actions"]
+    build:
+      context: ./apps/backend
+      target: runtime
+    networks: [default, gmail]
+    command: ["python", "-m", "contextops.bootstrap.actions"]
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+      gmail-mcp:
+        condition: service_started
+    environment:
+      ACTIONS_ENABLED: ${ACTIONS_ENABLED:-false}
+      CONTEXTOPS_ENV: ${CONTEXTOPS_ENV:-local}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: contextops_worker
+      CONTEXTOPS_WORKER_PASSWORD: ${CONTEXTOPS_WORKER_PASSWORD:-}
+      DOCUMENT_STORAGE_ROOT: /var/lib/contextops/documents
+      VALKEY_HOST: valkey
       MCP_SIGNING_KEY_PATH: /run/mcp-private.key
       MCP_DISCOVERY_TOKEN: ${MCP_DISCOVERY_TOKEN:-}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}

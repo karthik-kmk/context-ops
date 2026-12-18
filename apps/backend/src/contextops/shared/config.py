@@ -197,6 +197,7 @@ class WorkerSettings(ServiceSettings):
 
 class InteractiveSettings(WorkerSettings):
     interactive_enabled: bool = False
+    actions_enabled: bool = False
     checkpoint_password: SecretStr | None = Field(
         default=None, repr=False, validation_alias="CONTEXTOPS_CHECKPOINTER_PASSWORD"
     )
@@ -217,6 +218,7 @@ class InteractiveSettings(WorkerSettings):
 
 class DispatcherSettings(ServiceSettings):
     interactive_enabled: bool = False
+    actions_enabled: bool = False
     ingestion_enabled: bool = False
     postgres_user: Literal["contextops_dispatcher"] = "contextops_dispatcher"
     postgres_password: SecretStr = Field(

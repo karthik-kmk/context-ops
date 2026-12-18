@@ -1778,15 +1778,33 @@ cancel without a body (200). Rejection ends a linked execution with ordered
 action.completed and execution.completed events. Cancellation uses the existing
 execution cancellation path. Neither operation sends mail.
 
-#### Activation in 12.03
+#### Stage 12.03 action delivery
 
-Manual approval persists one ACTION_EXECUTION job. Agent approval persists one
-AGENT_RESUME job and leaves the graph suspended. Dispatcher RLS through V024
-excludes both types. Keep this gate until dedicated consumers, routing, recovery
-and the required dispatcher policies are implemented and tested. Before enabling
-publication, review pending rows including cancelled and expired approvals.
-Consumers must revalidate the owner, exact approval, connection, expiry, action
-state and dispatch boundary under lock, and retire invalid work without dispatch.
-Resume the graph from the original proposal binding, check the latest immutable
-version against its own approval, enqueue one action job and suspend awaiting
-the result. Only the dedicated action worker may perform the external write.
+Keep `ACTIONS_ENABLED=false` until controlled verification. V026 permits delivery,
+and enabling the worker can process earlier approvals that remain valid. Review
+pending approvals first. The default configuration leaves action delivery off.
+
+For disposable verification build the local development image once with
+`docker compose --profile dev build backend-dev`. Run
+`powershell.exe -NoProfile -File tests/integration/verify_database_transactions.ps1 -ActionWorkerVerification`.
+The suite uses restricted roles, local checkpoints, a fake model and mock Gmail.
+
+For Stage 15, apply Flyway through V026 and use the existing Gmail, retrieval and
+agent overlays with `compose.yaml`. Configure OAuth, worker and checkpoint passwords,
+the MCP key pair and discovery token as in the agent setup. Enable the `gmail`,
+`interactive`, `dispatcher` and `actions` profiles, `INTERACTIVE_ENABLED=true` and
+`ACTIONS_ENABLED=true`. Rebuild the affected images. The interactive worker handles
+AGENT_RESUME. Only the action-worker consumes the actions queue. No public MCP port
+or additional model tools are required.
+
+After an explicitly approved controlled draft, send or reply, check the action
+detail, provider IDs, sanitized audit and final assistant message. Approval of an
+agent proposal resumes its checkpoint and schedules one action. Gmail acceptance
+does not confirm recipient delivery. Cancelled or rejected proposals must not send.
+
+An expired dispatch or ambiguous result becomes UNCERTAIN. Read-only checks run
+after 30, 120 and 600 seconds while eligible. The owner can POST an empty body to
+`/api/v1/actions/{id}/reconcile` with CSRF and Origin (202, existing work coalesces).
+The worker calls the signed private `/internal/reconcile` endpoint outside tool
+discovery. A unique verified Gmail match can confirm success. Missing, conflicting
+or incomplete evidence leaves the action uncertain. Never resend on this basis.

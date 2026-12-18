@@ -94,7 +94,7 @@ async def detail(
             e.cancel_requested_at IS NOT NULL AS cancel_requested,e.created_at,e.started_at,e.completed_at
         FROM agent.executions e
         LEFT JOIN agent.messages m ON m.execution_id=e.id AND m.role='ASSISTANT' AND e.status='COMPLETED'
-        LEFT JOIN actions.actions a ON a.execution_id=e.id AND a.status IN ('PROPOSED','AWAITING_APPROVAL','APPROVED')
+        LEFT JOIN actions.actions a ON a.execution_id=e.id AND a.status IN ('PROPOSED','AWAITING_APPROVAL','APPROVED','EXECUTING')
         WHERE e.id=:id
     """),
                 dict(id=id),
@@ -264,6 +264,7 @@ class Stream:
                 "action.proposed",
                 "action.completed",
                 "execution.awaiting_approval",
+                "execution.awaiting_action",
                 "tool.started",
                 "tool.completed",
                 "tool.failed",

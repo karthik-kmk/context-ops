@@ -15,9 +15,13 @@ from contextops.bootstrap.ingestion import (
     readiness_client,
 )
 from contextops.bootstrap.worker import (
+    ACTION_READY,
+    ACTION_TASK,
     INGESTION_QUEUE,
     KNOWLEDGE_READY,
     KNOWLEDGE_TASK,
+    RESUME_READY,
+    RESUME_TASK,
     JobReference,
     create_celery_app,
 )
@@ -55,9 +59,12 @@ class CeleryPublisher:
                     self._app.send_task(
                         self._task_name,
                         args=[payload],
-                        queue="interactive"
-                        if self._task_name == KNOWLEDGE_TASK
-                        else INGESTION_QUEUE,
+                        queue={
+                            KNOWLEDGE_TASK: "interactive",
+                            RESUME_TASK: "interactive",
+                            ACTION_TASK: "actions",
+                            INGESTION_TASK: INGESTION_QUEUE,
+                        }[self._task_name],
                         producer=producer,
                         retry=False,
                     )
@@ -89,7 +96,11 @@ async def run(settings: DispatcherSettings) -> None:
         await asyncio.to_thread(check_broker, app)
         if not settings.ingestion_enabled:
             log.info("ingestion_dispatch_gated")
-        if not settings.ingestion_enabled and not settings.interactive_enabled:
+        if not (
+            settings.ingestion_enabled
+            or settings.interactive_enabled
+            or settings.actions_enabled
+        ):
             await stop.wait()
             return
 
@@ -108,6 +119,10 @@ async def run(settings: DispatcherSettings) -> None:
                 group.create_task(
                     dispatch(INGESTION_QUEUE, INGESTION_TASK, READINESS_KEY)
                 )
+            if settings.actions_enabled:
+                group.create_task(dispatch("actions", ACTION_TASK, ACTION_READY))
+                if settings.interactive_enabled:
+                    group.create_task(dispatch("resume", RESUME_TASK, RESUME_READY))
             if settings.interactive_enabled:
                 group.create_task(
                     dispatch("interactive", KNOWLEDGE_TASK, KNOWLEDGE_READY)

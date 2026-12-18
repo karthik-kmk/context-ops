@@ -161,3 +161,12 @@ MessageID = Annotated[
         pattern=r"^<[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*>$",
     ),
 ]
+
+
+class Check(Model):
+    action_type: Operation
+    payload: dict[str, object]
+
+
+class Match(Model):
+    match: Created | Sent | None

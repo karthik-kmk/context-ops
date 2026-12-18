@@ -28,6 +28,10 @@ from contextops.shared.database import (
 )
 
 INGESTION_QUEUE = "ingestion"
+ACTION_TASK = "contextops.actions.execute"
+ACTION_READY = "contextops:actions:12.03:ready"
+RESUME_TASK = "contextops.interactive.resume"
+RESUME_READY = "contextops:interactive:resume:12.03:ready"
 KNOWLEDGE_TASK = "contextops.interactive.knowledge"
 KNOWLEDGE_READY = "contextops:interactive:knowledge:08.04:ready"
 QUEUES = (INGESTION_QUEUE, "interactive", "actions", "maintenance")

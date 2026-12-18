@@ -116,3 +116,13 @@ async def cancel(id: UUID, user: User, request: Request) -> ActionResponse:
     if await request.body():
         raise AuthError(422, "VALIDATION_ERROR", "Unexpected request body.")
     return await user.cancel(id)
+
+
+@router.post("/{id}/reconcile", status_code=202, dependencies=mutation)
+async def reconcile(
+    id: UUID, user: User, request: Request, response: Response
+) -> ActionResponse:
+    if await request.body():
+        raise AuthError(422, "VALIDATION_ERROR", "Unexpected request body.")
+    response.headers["Location"] = f"{BASE}/{id}"
+    return await user.reconcile(id)

@@ -20,11 +20,17 @@ from contextops.bootstrap.ingestion import readiness_client
 from contextops.bootstrap.llm import LLMSettings, open_llm
 from contextops.bootstrap.retrieval import open_knowledge_search
 from contextops.bootstrap.worker import (
+    ACTION_READY,
+    ACTION_TASK,
     KNOWLEDGE_READY,
     KNOWLEDGE_TASK,
+    RESUME_READY,
+    RESUME_TASK,
     JobReference,
     create_celery_app,
 )
+from contextops.modules.actions.gmail_write import GmailWriter
+from contextops.modules.actions.worker import ActionWorker
 from contextops.modules.agent.conversation import ConversationalAnswer, QueryResolver
 from contextops.modules.agent.execution import KnowledgeWorker
 from contextops.modules.agent.graph import PostgresAgentGraph
@@ -121,7 +127,10 @@ async def build(
 
 
 async def maintain(
-    settings: InteractiveSettings, worker: KnowledgeWorker, ready: asyncio.Event
+    settings: InteractiveSettings,
+    worker: KnowledgeWorker | ActionWorker,
+    ready: asyncio.Event,
+    key: str = KNOWLEDGE_READY,
 ) -> None:
     await ready.wait()
     broker = readiness_client(settings)
@@ -133,9 +142,9 @@ async def maintain(
                 async with worker.uow.unscoped() as session:
                     role = await session.scalar(text("SELECT current_user"))
                 if role == "contextops_worker":
-                    await broker.set(KNOWLEDGE_READY, token, ex=15)
+                    await broker.set(key, token, ex=15)
             except (SQLAlchemyError, RedisError):
-                log.warning("knowledge_readiness_unavailable")
+                log.warning("worker_readiness_unavailable")
             await asyncio.sleep(5)
 
     try:
@@ -145,14 +154,14 @@ async def maintain(
                 try:
                     await worker.recover()
                 except SQLAlchemyError:
-                    log.warning("knowledge_recovery_unavailable")
+                    log.warning("worker_recovery_unavailable")
                 await asyncio.sleep(30)
     finally:
         try:
             await broker.eval(
                 "if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",
                 1,
-                KNOWLEDGE_READY,
+                key,
                 token,
             )
         except RedisError:
@@ -161,7 +170,10 @@ async def maintain(
 
 
 def register(
-    app: Celery, worker: KnowledgeWorker, loop: asyncio.AbstractEventLoop
+    app: Celery,
+    worker: KnowledgeWorker | ActionWorker,
+    loop: asyncio.AbstractEventLoop,
+    task_name: str = KNOWLEDGE_TASK,
 ) -> None:
     def execute(payload: object) -> None:
         try:
@@ -174,28 +186,65 @@ def register(
             ).result()
         except Exception:
             # Lease recovery or lost-delivery scans will recheck the persisted state.
-            log.error("knowledge_task_interrupted", job_id=str(reference.job_id))
+            log.error("worker_task_interrupted", job_id=str(reference.job_id))
 
-    app.task(execute, name=KNOWLEDGE_TASK, lazy=False, shared=False)
+    app.task(execute, name=task_name, lazy=False, shared=False)
 
 
-def main() -> None:
+async def build_actions(
+    settings: InteractiveSettings, resources: AsyncExitStack
+) -> ActionWorker:
+    engine = create_database_engine(settings)
+    resources.push_async_callback(engine.dispose)
+    uow = UnitOfWork(create_session_factory(engine))
+    mail = await open_mail(settings, uow, resources)
+    if not mail:
+        raise ValueError("Action worker requires private Gmail MCP")
+    return ActionWorker(
+        uow, writer=GmailWriter(mail.issuer, mail.tokens, mail.pool, mail.discovery)
+    )
+
+
+def main(*, actions: bool = False) -> None:
     settings = InteractiveSettings.model_validate({})
-    if not settings.interactive_enabled:
+    if not (settings.actions_enabled if actions else settings.interactive_enabled):
         return
     with asyncio.Runner() as runner, create_celery_app(settings) as app:
         resources = AsyncExitStack()
         try:
-            worker = runner.run(build(settings, resources))
+            worker = (
+                runner.run(build_actions(settings, resources))
+                if actions
+                else runner.run(build(settings, resources))
+            )
             loop = runner.get_loop()
             ready = asyncio.Event()
 
             def started(**kwargs: object) -> None:
                 loop.call_soon_threadsafe(ready.set)
 
-            register(app, worker, loop)
+            register(app, worker, loop, ACTION_TASK if actions else KNOWLEDGE_TASK)
             worker_ready.connect(started, weak=False)
-            pending = loop.create_task(maintain(settings, worker, ready))
+            pending = [
+                loop.create_task(
+                    maintain(
+                        settings,
+                        worker,
+                        ready,
+                        ACTION_READY if actions else KNOWLEDGE_READY,
+                    )
+                )
+            ]
+            if (
+                isinstance(worker, KnowledgeWorker)
+                and worker.graph
+                and settings.actions_enabled
+            ):
+                resume = ActionWorker(worker.uow, graph=worker.graph)
+                register(app, resume, loop, RESUME_TASK)
+                pending.append(
+                    loop.create_task(maintain(settings, resume, ready, RESUME_READY))
+                )
             thread = Thread(target=loop.run_forever)
             thread.start()
             try:
@@ -204,7 +253,7 @@ def main() -> None:
                         "worker",
                         "--pool=solo",
                         "--concurrency=1",
-                        "--queues=interactive",
+                        "--queues=actions" if actions else "--queues=interactive",
                         "--without-gossip",
                         "--without-mingle",
                         f"--loglevel={settings.log_level}",
@@ -214,10 +263,11 @@ def main() -> None:
                 worker_ready.disconnect(started)
                 loop.call_soon_threadsafe(loop.stop)
                 thread.join()
-                pending.cancel()
+                for task in pending:
+                    task.cancel()
 
                 async def drain() -> None:
-                    await asyncio.gather(pending, return_exceptions=True)
+                    await asyncio.gather(*pending, return_exceptions=True)
 
                 runner.run(drain())
         finally:

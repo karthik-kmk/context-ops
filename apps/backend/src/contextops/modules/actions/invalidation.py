@@ -25,7 +25,7 @@ async def cancel_undispatched(db: AsyncSession, connection: UUID) -> None:
             await db.execute(
                 text("""
                 SELECT agent.cancel_owned_work(conversation_id,id) FROM agent.executions
-                WHERE id=:execution AND status='AWAITING_APPROVAL'
+                WHERE id=:execution AND status IN ('AWAITING_APPROVAL','AWAITING_ACTION')
             """),
                 dict(execution=execution),
             )

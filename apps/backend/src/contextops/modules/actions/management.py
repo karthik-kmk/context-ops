@@ -15,6 +15,7 @@ from contextops.modules.integrations.mail_access import current_connection
 from contextops.shared.database import AuthorizationContext, UnitOfWork
 
 from .contracts import ActionResponse, Compose, Decision, Edit, Filters, Page
+from .jobs import schedule
 from .proposals import (
     SCHEMAS,
     Draft,
@@ -331,17 +332,18 @@ class Actions:
             )
 
     async def enqueue(self, db: AsyncSession, action: ActionResponse) -> None:
-        # Neither type is visible to the V019/V020/V023 dispatcher.
-        agent = action.execution_id is not None
-        resource = action.execution_id or action.id
-        kind = "AGENT_RESUME" if agent else "ACTION_EXECUTION"
+        if action.execution_id is None:
+            await schedule(db, action.id, self.correlation)
+            return
+        resource = action.execution_id
+        kind = "AGENT_RESUME"
         params = dict(
             **self.scope,
             job=uuid4(),
             resource=resource,
             kind=kind,
-            aggregate="execution" if agent else "action",
-            queue="interactive" if agent else "actions",
+            aggregate="execution",
+            queue="interactive",
             dedup=f"{kind}:{resource}",
             correlation=self.correlation,
         )
@@ -448,3 +450,22 @@ class Actions:
                 conflict("ACTION_CANNOT_CANCEL")
             await self.audit(db, id, action.current_version.id, "action.cancelled")
             return result
+
+    async def reconcile(self, id: UUID) -> ActionResponse:
+        async with self.transaction(write=True) as db:
+            initial = await self.row(db, id)
+            if initial["status"] != "UNCERTAIN":
+                conflict("ACTION_RECONCILIATION_NOT_ALLOWED")
+            ref = await self.connection(db)
+            action = ActionResponse.model_validate(await self.locked(db, id, ref))
+            if action.status != "UNCERTAIN" or not await db.scalar(
+                text("""SELECT 1 FROM actions.action_attempts
+                WHERE action_id=:a AND action_version_id=:v AND status='UNCERTAIN' AND dispatch_started_at IS NOT NULL"""),
+                dict(a=id, v=action.current_version.id),
+            ):
+                conflict("ACTION_RECONCILIATION_NOT_ALLOWED")
+            if await schedule(db, id, self.correlation, check=True):
+                await self.audit(
+                    db, id, action.current_version.id, "action.reconciliation_requested"
+                )
+            return action

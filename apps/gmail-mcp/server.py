@@ -12,8 +12,9 @@ from grants import PostgresLedger, Verifier
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from read_tools import register
+from reconcile import reconcile
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.types import Message, Receive, Scope, Send
 
 
@@ -26,6 +27,8 @@ class Discovery:
     ):
         if len(secret) < 32 or not secret.isascii() or secret.strip() != secret:
             raise ValueError("Configure MCP discovery authentication")
+        self.verifier = verifier
+        self.transport = transport
         self.authorization = f"Bearer {secret}".encode()
         server = FastMCP(
             "ContextOps Gmail",
@@ -52,7 +55,8 @@ class Discovery:
         )
         if (
             request.method != "POST"
-            or request.url.path != "/mcp"
+            or request.url.path not in ("/mcp", "/internal/reconcile")
+            or (request.url.path == "/internal/reconcile" and discovery)
             or len(auth) != 1
             or not auth[0].startswith("Bearer ")
             or (discovery and tokens)
@@ -72,6 +76,22 @@ class Discovery:
                     if len(body) > 512 * 1024:
                         raise ValueError
             data = json.loads(body.decode())
+            # Private worker endpoint, never registered as a discoverable MCP tool.
+            if request.url.path == "/internal/reconcile":
+                if not isinstance(data, dict):
+                    raise ValueError
+                result = await reconcile(
+                    self.verifier,
+                    self.transport,
+                    data,
+                    auth[0][7:],
+                    tokens[0],
+                    asyncio.get_running_loop().time() + 30,
+                )
+                await JSONResponse(
+                    result.structuredContent, status_code=403 if result.isError else 200
+                )(scope, receive, send)
+                return
             if not isinstance(data, dict) or data.get("method") not in (
                 (
                     "initialize",

@@ -98,7 +98,9 @@ class PostgresProposals:
                     text("""
                 SELECT a.id,v.id AS version_id,v.payload_hash,a.status,a.expires_at>clock_timestamp() AS live,
                        a.connection_id,a.connection_version,a.action_type,v.payload=CAST(:payload AS jsonb) AS matches
-                FROM actions.actions a JOIN actions.action_versions v ON v.id=a.current_version_id
+                -- Replaying the proposal checkpoint must recover its original binding
+                -- even when an employee has since edited the current version.
+                FROM actions.actions a JOIN actions.action_versions v ON v.action_id=a.id
                 WHERE a.execution_id=:e AND v.version_number=1 AND v.payload_schema_version=1
                 FOR UPDATE OF a
             """),

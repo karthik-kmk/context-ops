@@ -262,6 +262,7 @@ class Stream:
                 "retrieval.completed",
                 "execution.resumed",
                 "action.proposed",
+                "action.completed",
                 "execution.awaiting_approval",
                 "tool.started",
                 "tool.completed",

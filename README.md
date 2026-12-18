@@ -1754,3 +1754,39 @@ cursor flow. Expect tool activity and either a committed answer or an
 `execution.awaiting_approval` event. In the latter case, reload execution detail
 to check `pending_action_id`. The interactive job has finished while the action
 remains pending. Approval mutations and Gmail dispatch are deferred to Stage 12.
+
+
+### Stage 12.01 action review
+
+Run `powershell.exe -NoProfile -File tests/integration/verify_database_transactions.ps1 -ActionVerification`
+from the repository root for the disposable PostgreSQL, Flyway and fake mailbox checks.
+
+After migrating through V024, sign in with an employee session and connect Gmail.
+Use the session CSRF token and allowed Origin for mutations. In Swagger, POST
+`/api/v1/actions` with a fresh Idempotency-Key and this example.
+
+```json
+{"action_type":"SEND_EMAIL","payload":{"to":["review@example.invalid"],"subject":"Review","body":"Example"}}
+```
+
+Expect 201. GET the collection and detail (200). PATCH the detail with
+`expected_version_id` from `current_version.id` and the complete replacement
+payload (200). POST the old version_id and payload_hash to the approve endpoint
+(409), then the current pair (202). Repeat for the same approval ID. Another
+owner receives 404. On separate proposals, reject with the exact pair or
+cancel without a body (200). Rejection ends a linked execution with ordered
+action.completed and execution.completed events. Cancellation uses the existing
+execution cancellation path. Neither operation sends mail.
+
+#### Activation in 12.03
+
+Manual approval persists one ACTION_EXECUTION job. Agent approval persists one
+AGENT_RESUME job and leaves the graph suspended. Dispatcher RLS through V024
+excludes both types. Keep this gate until dedicated consumers, routing, recovery
+and the required dispatcher policies are implemented and tested. Before enabling
+publication, review pending rows including cancelled and expired approvals.
+Consumers must revalidate the owner, exact approval, connection, expiry, action
+state and dispatch boundary under lock, and retire invalid work without dispatch.
+Resume the graph from the original proposal binding, check the latest immutable
+version against its own approval, enqueue one action job and suspend awaiting
+the result. Only the dedicated action worker may perform the external write.

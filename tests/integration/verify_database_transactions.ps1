@@ -17,6 +17,7 @@ param(
     [switch]$RealOllama,
     [string]$RetrievalImage,
     [switch]$GraphVerification,
+    [switch]$ActionVerification,
     [switch]$AgentVerification,
     [switch]$ChatVerification,
     [switch]$GmailVerification,
@@ -207,7 +208,7 @@ if ($ReviewAuth) {
 $passwordKeys = @('POSTGRES_PASSWORD', 'CONTEXTOPS_MIGRATOR_PASSWORD', 'CONTEXTOPS_APP_PASSWORD',
                   'CONTEXTOPS_WORKER_PASSWORD', 'CONTEXTOPS_MAINTENANCE_PASSWORD')
 if ($GraphVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_CHECKPOINTER_PASSWORD' }
-if ($DeliveryVerification -or $ChatVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_DISPATCHER_PASSWORD' }
+if ($ActionVerification -or $DeliveryVerification -or $ChatVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_DISPATCHER_PASSWORD' }
 $originalPasswords = @{}
 
 try {
@@ -232,6 +233,12 @@ try {
     }
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info
+    if ($ActionVerification) {
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
+        Invoke-TransactionCompose --profile dev build backend-dev
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_WORKER_PASSWORD backend-dev pytest -q --tb=short tests/integration/test_action_api.py
+        return
+    }
     if ($AgentVerification) {
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
         Invoke-TransactionCompose --profile dev build backend-dev

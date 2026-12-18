@@ -174,13 +174,17 @@ class PostgresProposals:
             row = (
                 await db.execute(
                     text("""
-                SELECT a.status,a.action_type,v.payload,p.id AS approval_id,p.decision,
+                SELECT a.status,a.action_type,v.payload,v.id AS version_id,v.payload_hash,p.id AS approval_id,p.decision,
                        p.decided_at BETWEEN a.created_at AND clock_timestamp()
                        AND p.valid_until<=a.expires_at AND p.valid_until>clock_timestamp() AS valid
                 FROM actions.actions a JOIN actions.action_versions v ON v.id=a.current_version_id AND v.action_id=a.id
+                -- The checkpoint identifies the original proposal. Only a fresh approval
+                -- matching the current immutable version can authorize an employee edit.
+                JOIN actions.action_versions original ON original.action_id=a.id AND original.version_number=1
+                    AND original.id=:version AND original.payload_hash=:h
                 LEFT JOIN actions.action_approvals p ON p.action_id=a.id AND p.action_version_id=v.id
                     AND p.approved_by_user_id=a.user_id AND p.payload_hash=v.payload_hash
-                WHERE a.execution_id=:e AND a.id=:a AND v.id=:version AND v.payload_hash=:h
+                WHERE a.execution_id=:e AND a.id=:a
                   AND a.connection_id=:c AND a.connection_version=:v AND a.expires_at>clock_timestamp()
                   AND a.origin='AGENT' AND v.payload_schema_version=1
                 FOR UPDATE OF a
@@ -198,7 +202,7 @@ class PostgresProposals:
             if (
                 not row
                 or payload_hash(row.action_type, connection, row.payload)
-                != binding.payload_hash
+                != row.payload_hash.hex()
             ):
                 raise PermissionError
             if row.status == "AWAITING_APPROVAL" and row.approval_id is None:
@@ -210,7 +214,9 @@ class PostgresProposals:
             if row.status != "APPROVED":
                 raise PermissionError
             return DispatchRequest(
-                **binding.model_dump(),
+                action_id=binding.action_id,
+                version_id=row.version_id,
+                payload_hash=row.payload_hash.hex(),
                 approval_id=row.approval_id,
                 execution_id=execution,
                 connection=connection,

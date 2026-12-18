@@ -17,6 +17,8 @@ from contextops.bootstrap.health import (
 )
 from contextops.bootstrap.llm import LazyLLM, LLMSettings
 from contextops.bootstrap.retrieval import open_knowledge_search
+from contextops.modules.actions.api import ActionHttp
+from contextops.modules.actions.api import router as action_router
 from contextops.modules.agent.api import ChatHttp
 from contextops.modules.agent.api import router as chat_router
 from contextops.modules.agent.execution_api import router as execution_router
@@ -79,6 +81,7 @@ class LifespanState(TypedDict):
     document_upload_http: DocumentUploadHttp | None
     document_http: DocumentHttp | None
     search_http: SearchHttp | None
+    action_http: ActionHttp | None
     chat_http: ChatHttp | None
     ask_http: AskHttp | None
 
@@ -113,6 +116,7 @@ def create_app(
             document_upload_http = None
             document_http = None
             search_http = None
+            action_http = None
             chat_http = None
             ask_http = None
             slug, secret = settings.auth_tenant_slug, settings.auth_csrf_secret
@@ -129,6 +133,19 @@ def create_app(
                     resources.push_async_callback(valkey.aclose)
                 key = secret.get_secret_value().encode()
                 llm = LLMSettings()
+                action_http = ActionHttp(
+                    unit_of_work,
+                    key,
+                    ValkeyEmployeeLimiter(valkey, key),
+                    ValkeyUserLimiter(
+                        valkey,
+                        key,
+                        namespace="approval",
+                        limit=10,
+                        unavailable_code="ACTIONS_UNAVAILABLE",
+                        unavailable_detail="Actions are temporarily unavailable.",
+                    ),
+                )
                 chat_http = ChatHttp(
                     unit_of_work,
                     key,
@@ -256,6 +273,7 @@ def create_app(
                 "document_upload_http": document_upload_http,
                 "document_http": document_http,
                 "search_http": search_http,
+                "action_http": action_http,
                 "chat_http": chat_http,
                 "ask_http": ask_http,
             }
@@ -279,6 +297,7 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(gmail_router)
     app.include_router(mail_router)
+    app.include_router(action_router)
     app.include_router(employee_router)
     app.include_router(document_router)
     app.include_router(document_lifecycle_router)

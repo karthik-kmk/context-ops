@@ -1,0 +1,25 @@
+﻿.gmail { overflow-wrap: anywhere; }
+.gmail-card {
+  margin-top: 2rem;
+  padding: clamp(1rem, 4vw, 2rem);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+}
+.gmail h2 { margin-block: .8rem; font-size: 1.25rem; font-weight: 600; letter-spacing: -.025em; }
+.gmail-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-block: 1rem; }
+.gmail button, .gmail input, .gmail textarea {
+  padding: .55rem .85rem;
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+  background: var(--surface);
+  font-size: .9rem;
+}
+.gmail button { cursor: pointer; font-weight: 550; }
+.gmail button:disabled { opacity: .65; cursor: default; }
+.gmail button:hover, .gmail input, .gmail textarea { border-color: var(--control-border); }
+.gmail button[aria-pressed=true] { color: var(--active-text); background: var(--active); border-color: var(--accent); }
+.gmail .gmail-primary { color: var(--active); background: var(--active-text); }
+.gmail a:not(.mail-row) { color: var(--active-text); text-decoration: underline; }
+.gmail textarea { display: block; width: 100%; margin-top: .5rem; }
+.gmail [role=alert] { margin-block: 1rem; }

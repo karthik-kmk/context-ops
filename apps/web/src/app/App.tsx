@@ -1,5 +1,6 @@
 import { Link, Navigate, Outlet, Route, Routes, useOutletContext, useParams } from "react-router";
 
+import { lazy, Suspense } from "react";
 import { AppShell } from "../components/AppShell";
 import { AuthLayout } from "../features/auth/AuthLayout";
 import { AuthSessionProvider, useAuthSession } from "../features/auth/AuthSession";
@@ -16,6 +17,8 @@ import type { KnowledgeProps, KnowledgeView } from "../features/knowledge/Knowle
 import { unavailableDocumentService } from "../features/knowledge/documentService";
 import type { DocumentService } from "../features/knowledge/documentService";
 import { Overview } from "../features/overview/Overview";
+
+const Chat = lazy(() => import("../features/chat/Chat"));
 
 function SessionGate() {
   const { state, retry } = useAuthSession();
@@ -114,6 +117,7 @@ export function App({
           <Route element={<ProtectedShell />}>
             <Route index element={<Navigate replace to="/overview" />} />
             <Route path="overview" element={<Overview />} />
+            <Route path="chat/:conversationId?" element={<Suspense fallback="Loading chat…"><Chat /></Suspense>} />
             <Route path="knowledge" element={<KnowledgeRoute service={documentService} />}>
               <Route index element={<KnowledgeIndex />} />
               <Route path=":documentId" element={<KnowledgeDetails />} />

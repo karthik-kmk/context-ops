@@ -9,6 +9,7 @@ type RequestOptions = {
   signal?: AbortSignal;
   csrf?: string;
   accept?: string;
+  lastEventId?: string;
   idempotencyKey?: string;
 };
 
@@ -66,9 +67,10 @@ export function createIdentityHttp(fetcher: typeof fetch = (...args) => globalTh
   async function request<T>(
     path: string,
     decode: Decoder<T>,
-    { method, body, signal, csrf, accept = "application/json", idempotencyKey }: RequestOptions = {},
+    { method, body, signal, csrf, lastEventId, accept = "application/json", idempotencyKey }: RequestOptions = {},
   ): Promise<ApiResult<T>> {
     const headers = new Headers({ Accept: `${accept}, application/problem+json` });
+    if (lastEventId) headers.set("Last-Event-ID", lastEventId);
     const multipart = body instanceof FormData;
     if (body !== undefined && !multipart) headers.set("Content-Type", "application/json");
     if (csrf !== undefined) headers.set("X-CSRF-Token", csrf);
@@ -98,8 +100,8 @@ export function createIdentityHttp(fetcher: typeof fetch = (...args) => globalTh
   }
 
   return {
-    get<T>(path: string, decode: Decoder<T>, signal: AbortSignal, accept?: string) {
-      return request(path, decode, { signal, accept });
+    get<T>(path: string, decode: Decoder<T>, signal: AbortSignal, accept?: string, lastEventId?: string) {
+      return request(path, decode, { signal, accept, lastEventId });
     },
     async mutate<T>(
       method: Mutation, path: string, decode: Decoder<T>, body?: object | FormData,

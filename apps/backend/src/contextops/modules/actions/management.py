@@ -350,7 +350,7 @@ class Actions:
         await db.execute(
             text("""INSERT INTO infra.jobs(id,tenant_id,owner_user_id,job_type,
             resource_id,queue_name,deduplication_key,max_attempts,available_at,correlation_id)
-            VALUES(:job,:t,:u,:kind,:resource,:queue,:dedup,1,now(),:correlation)"""),
+            VALUES(:job,:t,:u,:kind,:resource,:queue,:dedup,2,now(),:correlation)"""),
             params,
         )
         await db.execute(

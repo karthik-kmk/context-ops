@@ -42,6 +42,7 @@ pytestmark = pytest.mark.skipif(
     [
         "manual",
         "agent",
+        "resume_exhausted",
         "lost",
         "crash",
         "inactive",
@@ -123,7 +124,7 @@ def test_worker(owner, inspector, monkeypatch, mode):
                 for d in deliveries:
                     assert await box.acknowledge(d)
 
-            if mode == "agent":
+            if mode in ("agent", "resume_exhausted"):
                 path = create(c, h, "AGENT")
                 execution = UUID(
                     c.post(path + "/messages", headers=h, json=message()).json()[
@@ -175,7 +176,7 @@ def test_worker(owner, inspector, monkeypatch, mode):
                 c.post(path + "/approve", headers=h, json=exact(proposal)).status_code
                 == 202
             )
-            if mode == "agent":
+            if mode in ("agent", "resume_exhausted"):
                 resume = ActionWorker(uow, graph=interactive.graph)
                 rid = job(execution, "AGENT_RESUME")
                 await publish("resume", rid)
@@ -186,6 +187,24 @@ def test_worker(owner, inspector, monkeypatch, mode):
                     "UPDATE infra.jobs SET lease_expires_at=now()-interval '1 second' WHERE id=%s",
                     (rid,),
                 )
+                if mode == "resume_exhausted":
+                    assert await resume.claim(rid, recover=True)
+                    inspector.execute(
+                        "UPDATE infra.jobs SET lease_expires_at=now()-interval '1 second' WHERE id=%s",
+                        (rid,),
+                    )
+                    await resume.recover()
+                    await resume.recover()
+                    assert (
+                        one("SELECT status FROM infra.jobs WHERE id=%s", rid)
+                        == "FAILED"
+                    )
+                    assert (
+                        one("SELECT status FROM actions.actions WHERE id=%s", action)
+                        == "FAILED"
+                    )
+                    assert not posts
+                    return
                 await resume.recover()
                 await resume.run(rid)
                 assert (
@@ -301,6 +320,38 @@ def test_worker(owner, inspector, monkeypatch, mode):
                     == 1
                 )
                 assert model.generate.await_count == 1
+            if mode == "crash":
+                inspector.execute(
+                    "UPDATE actions.action_attempts SET provider_thread_id='evidence' WHERE action_id=%s",
+                    (action,),
+                )
+                for count in range(1, 6):
+                    check = job(action, "ACTION_RECONCILIATION")
+                    inspector.execute(
+                        "UPDATE infra.jobs SET available_at=now() WHERE id=%s", (check,)
+                    )
+                    assert await worker.claim(check)
+                    await worker.run(check, recover=True)
+                    assert (
+                        one("SELECT status FROM infra.jobs WHERE id=%s", check)
+                        == "RUNNING"
+                    )
+                    inspector.execute(
+                        "UPDATE infra.jobs SET lease_expires_at=now()-interval '1 second' WHERE id=%s",
+                        (check,),
+                    )
+                    await worker.recover()
+                    await worker.run(check, recover=True)
+                    assert (
+                        one(
+                            """SELECT reconciliation_count FROM actions.action_attempts
+                        WHERE action_id=%s AND status='UNCERTAIN' AND provider_thread_id='evidence'""",
+                            action,
+                        )
+                        == count
+                    )
+                assert job(action, "ACTION_RECONCILIATION") == check
+                assert not posts and not reads
             if mode == "lost":
                 for evidence in ("missing", "ambiguous", "unique"):
                     check = job(action, "ACTION_RECONCILIATION")

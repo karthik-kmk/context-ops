@@ -18,6 +18,8 @@ param(
     [string]$RetrievalImage,
     [switch]$GraphVerification,
     [switch]$ActionWorkerVerification,
+    [switch]$MaintenanceVerification,
+    [switch]$UpgradeFrom026,
     [switch]$WriteGrantVerification,
     [switch]$ActionVerification,
     [switch]$AgentVerification,
@@ -211,6 +213,7 @@ $passwordKeys = @('POSTGRES_PASSWORD', 'CONTEXTOPS_MIGRATOR_PASSWORD', 'CONTEXTO
                   'CONTEXTOPS_WORKER_PASSWORD', 'CONTEXTOPS_MAINTENANCE_PASSWORD')
 if ($GraphVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_CHECKPOINTER_PASSWORD' }
 if ($ActionVerification -or $DeliveryVerification -or $ChatVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_DISPATCHER_PASSWORD' }
+if ($MaintenanceVerification) { $ActionWorkerVerification = $true }
 if ($WriteGrantVerification -or $ActionWorkerVerification) {
     if ($ActionWorkerVerification) { $passwordKeys += @('CONTEXTOPS_CHECKPOINTER_PASSWORD','CONTEXTOPS_DISPATCHER_PASSWORD') }
     $passwordKeys += 'CONTEXTOPS_MCP_PASSWORD'
@@ -234,6 +237,10 @@ try {
     Invoke-TransactionCompose up -d --wait postgres
     if (-not $SecurityOnly -and -not $ReviewBootstrap) { Invoke-TransactionCompose up -d --wait valkey }
     Invoke-TransactionCompose run --rm db-provision
+    if ($UpgradeFrom026) {
+        Invoke-TransactionCompose run --rm flyway -target=026 migrate
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
+    }
     if ($UpgradeFrom014) {
         Invoke-TransactionCompose run --rm flyway -target=014 migrate
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "INSERT INTO identity.tenants (name, slug) VALUES ('Upgrade sentinel', 'upgrade-sentinel');"
@@ -246,10 +253,18 @@ try {
         'Upgrade from V014 preserved pre-existing identity data'
     }
     Invoke-TransactionCompose run --rm flyway validate
+    if ($UpgradeFrom026) {
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -c "SELECT 1 / count(*) FROM knowledge.document_versions; SET ROLE contextops_maintenance; SELECT infra.prepare_cleanup(),infra.retain_batch();"
+        return
+    }
     Invoke-TransactionCompose run --rm flyway info
     if ($WriteGrantVerification -or $ActionWorkerVerification) {
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
         if ($ActionWorkerVerification) {
+            if ($MaintenanceVerification) {
+                Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_MAINTENANCE_PASSWORD -e CONTEXTOPS_CHECKPOINTER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_MCP_PASSWORD -v ./apps/backend/src:/app/src:ro -v ./apps/backend/tests:/app/tests:ro -v ./apps/gmail-mcp:/app/mcp:ro backend-dev pytest -q -p no:cacheprovider --tb=short tests/integration/test_action_worker.py tests/integration/test_maintenance.py
+                return
+            }
             Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_CHECKPOINTER_PASSWORD -e CONTEXTOPS_DISPATCHER_PASSWORD -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_MCP_PASSWORD -v ./apps/backend/src:/app/src:ro -v ./apps/backend/tests:/app/tests:ro -v ./apps/gmail-mcp:/app/mcp:ro backend-dev pytest -q -p no:cacheprovider --tb=short tests/integration/test_action_worker.py
             return
         }

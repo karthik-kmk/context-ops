@@ -17,6 +17,8 @@ from .gmail_write import UNKNOWN, Attempt, GmailWriter, Outcome
 from .jobs import schedule
 from .proposals import DispatchRequest, payload_hash
 
+RECONCILIATION_DELAYS = (30, 120, 600, 1200, 2400)
+
 
 @dataclass(frozen=True)
 class Claim:
@@ -79,7 +81,7 @@ async def lock_action(db: AsyncSession, job: UUID) -> RowMapping | None:
          e.status AS execution_status,e.cancel_requested_at,chat.deleted_at,chat.mode,
          x.id AS attempt,x.status AS attempt_status,x.dispatch_started_at,x.action_version_id AS attempted_version,
          x.approval_id AS attempted_approval,x.reconciliation_count,j.job_type,j.correlation_id,
-         j.claim_token,j.status AS job_status,j.lease_expires_at>clock_timestamp() AS live
+         j.attempt_count,j.max_attempts,j.claim_token,j.status AS job_status,j.lease_expires_at>clock_timestamp() AS live
         FROM actions.actions a JOIN integrations.connections c ON c.id=a.connection_id
         JOIN actions.action_versions v ON v.id=a.current_version_id AND v.action_id=a.id
         LEFT JOIN actions.action_approvals p ON p.action_version_id=v.id AND p.action_id=a.id AND p.payload_hash=v.payload_hash
@@ -201,7 +203,8 @@ class ActionWorker:
             token = uuid4()
             if not await db.scalar(
                 text("""UPDATE infra.jobs SET status='RUNNING',claim_token=:token,
-                attempt_count=CASE WHEN :recover THEN attempt_count ELSE attempt_count+1 END,
+                attempt_count=CASE WHEN :recover AND job_type<>'AGENT_RESUME' THEN attempt_count
+                    ELSE least(max_attempts,attempt_count+1) END,
                 started_at=coalesce(started_at,clock_timestamp()),last_heartbeat_at=clock_timestamp(),
                 lease_expires_at=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp()
                 WHERE id=:job AND ((:recover AND status='RUNNING' AND lease_expires_at<=clock_timestamp())
@@ -246,6 +249,11 @@ class ActionWorker:
                         db, claim, "FAILED", "ACTION_RECONCILIATION_NOT_ALLOWED"
                     )
                     return None
+                if recover:
+                    # The expired read consumed this slot. Only the next durable
+                    # job may perform another check, even after repeated crashes.
+                    await self.record(db, claim, row, UNKNOWN)
+                    return None
                 return claim
             if (
                 row["status"] not in ("APPROVED", "EXECUTING")
@@ -270,6 +278,9 @@ class ActionWorker:
                 await stop_before_dispatch(db, claim, row)
                 return None
             if self.graph:
+                if recover and row["attempt_count"] >= row["max_attempts"]:
+                    await stop_before_dispatch(db, claim, row)
+                    return None
                 return claim
             key = uuid5(a, str(v))
             params = dict(
@@ -332,8 +343,12 @@ class ActionWorker:
             expected="UNCERTAIN" if check else "DISPATCHING",
         )
         if not await db.scalar(
-            text("""UPDATE actions.action_attempts SET status=:status,provider_message_id=:message,
-            provider_thread_id=:thread,provider_draft_id=:draft,error_code=:error,completed_at=clock_timestamp(),
+            text("""UPDATE actions.action_attempts SET status=:status,
+            provider_message_id=coalesce(:message,provider_message_id),
+            provider_thread_id=coalesce(:thread,provider_thread_id),
+            provider_draft_id=coalesce(:draft,provider_draft_id),
+            error_code=CASE WHEN :check AND CAST(:status AS varchar)='UNCERTAIN' THEN coalesce(error_code,:error) ELSE :error END,
+            completed_at=clock_timestamp(),
             reconciliation_count=reconciliation_count+CASE WHEN :check THEN 1 ELSE 0 END,
             last_reconciled_at=CASE WHEN :check THEN clock_timestamp() ELSE last_reconciled_at END
             WHERE id=:x AND action_id=:a AND status=:expected RETURNING id"""),
@@ -364,13 +379,17 @@ class ActionWorker:
                 db, claim.execution, claim.action, row["action_type"], status
             )
         count = int(row["reconciliation_count"]) + int(check)
-        if status == "UNCERTAIN" and count < 3 and row["connected"]:
+        if (
+            status == "UNCERTAIN"
+            and count < len(RECONCILIATION_DELAYS)
+            and row["connected"]
+        ):
             await schedule(
                 db,
                 claim.action,
                 claim.correlation,
                 check=True,
-                delay=(30, 120, 600)[count],
+                delay=RECONCILIATION_DELAYS[count],
             )
 
     async def finish(

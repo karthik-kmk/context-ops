@@ -2,6 +2,7 @@ import os
 import re
 import stat
 import sys
+import time
 from collections.abc import AsyncIterable, AsyncIterator, Iterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from pathlib import Path
@@ -77,6 +78,48 @@ class LocalDocumentStorage:
     async def delete(self, key: str) -> None:
         await to_thread.run_sync(self._check_source, _parent_parts(key), True)
 
+    def scan_sources(self) -> Iterator[str | None]:
+        """Yield once per directory entry so a maintenance tick can cap work."""
+        yield from self._scan([])
+
+    def _scan(self, parts: list[str]) -> Iterator[str | None]:
+        import fcntl
+
+        with self._directory(parts) as parent, os.scandir(parent) as entries:
+            for entry in entries:
+                yield None
+                name = entry.name
+                try:
+                    if len(parts) < 5:
+                        expected = {0: "tenants", 2: "documents"}.get(len(parts), _UUID)
+                        if re.fullmatch(expected, name) and entry.is_dir(
+                            follow_symlinks=False
+                        ):
+                            yield from self._scan([*parts, name])
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    if (
+                        not stat.S_ISREG(info.st_mode)
+                        or info.st_mtime > time.time() - 86400
+                    ):
+                        continue
+                    if name == _SOURCE:
+                        yield "/".join([*parts, name])
+                    elif re.fullmatch(r"\.[0-9a-f]{32}\.part", name):
+                        fd = os.open(
+                            name,
+                            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                            dir_fd=parent,
+                        )
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            if os.path.samestat(info, os.fstat(fd)):
+                                os.unlink(name, dir_fd=parent)
+                        finally:
+                            os.close(fd)
+                except (FileNotFoundError, NotADirectoryError, BlockingIOError):
+                    continue
+
     @contextmanager
     def _directory(self, parts: list[str], create: bool = False) -> Iterator[int]:
         flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -113,6 +156,9 @@ class LocalDocumentStorage:
         )
         resources.callback(os.unlink, temporary, dir_fd=parent)
         file = resources.enter_context(os.fdopen(fd, "wb"))
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX)
         return parent, temporary, file
 
     @staticmethod

@@ -185,6 +185,22 @@ services:
       VALKEY_HOST: valkey
       VALKEY_PORT: "6379"
 
+  maintenance:
+    profiles: ["worker"]
+    build:
+      context: ./apps/backend
+      target: runtime
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
+    command: ["python", "-m", "contextops.bootstrap.maintenance"]
+    environment:
+      POSTGRES_HOST: postgres
+      CONTEXTOPS_MAINTENANCE_PASSWORD: ${CONTEXTOPS_MAINTENANCE_PASSWORD:-}
+      DOCUMENT_STORAGE_ROOT: /var/lib/contextops/documents
+    volumes:
+      - document_data:/var/lib/contextops/documents
+
   backend-dev:
     profiles: ["dev"]
     build:

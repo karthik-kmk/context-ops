@@ -120,10 +120,10 @@ export function App({
           <Route element={<ProtectedShell />}>
             <Route index element={<Navigate replace to="/overview" />} />
             <Route path="overview" element={<Overview />} />
-            <Route path="actions/:actionId?" element={<Suspense fallback="Loading actions…"><Actions /></Suspense>} />
-            <Route path="integrations" element={<Suspense fallback="Loading integrations…"><Integrations /></Suspense>} />
-            <Route path="inbox/:threadId?" element={<Suspense fallback="Loading inbox…"><Inbox /></Suspense>} />
-            <Route path="chat/:conversationId?" element={<Suspense fallback="Loading chat…"><Chat /></Suspense>} />
+            <Route path="actions/:actionId?" element={<Suspense fallback={<p role="status">Loading actions…</p>}><Actions /></Suspense>} />
+            <Route path="integrations" element={<Suspense fallback={<p role="status">Loading integrations…</p>}><Integrations /></Suspense>} />
+            <Route path="inbox/:threadId?" element={<Suspense fallback={<p role="status">Loading inbox…</p>}><Inbox /></Suspense>} />
+            <Route path="chat/:conversationId?" element={<Suspense fallback={<p role="status">Loading chat…</p>}><Chat /></Suspense>} />
             <Route path="knowledge" element={<KnowledgeRoute service={documentService} />}>
               <Route index element={<KnowledgeIndex />} />
               <Route path=":documentId" element={<KnowledgeDetails />} />

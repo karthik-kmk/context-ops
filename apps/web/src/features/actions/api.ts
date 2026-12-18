@@ -1,4 +1,4 @@
-﻿import { createIdentityHttp, isRecord, jsonResponse } from "../../shared/identityHttp";
+import { createIdentityHttp, isRecord, jsonResponse } from "../../shared/identityHttp";
 
 export const operations = {
   CREATE_EMAIL_DRAFT: "Create Gmail draft",
@@ -76,11 +76,15 @@ const path = (id: string) => root + "/" + id;
 const response = (id: string, status = 200) =>
   jsonResponse((v): v is Action => detail(v) && v.id === id, status);
 
+const actionPage = jsonResponse((v): v is Page => isRecord(v) && Array.isArray(v.items)
+  && v.items.every(summary) && nullable(v.next_cursor));
+
 export const actions = {
+  pending: (signal: AbortSignal) =>
+    http.get(root + "?status=AWAITING_APPROVAL&limit=3", actionPage, signal),
   list(cursor: string | null, signal: AbortSignal) {
     return http.get(root + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
-      jsonResponse((v): v is Page => isRecord(v) && Array.isArray(v.items) && v.items.every(summary)
-        && nullable(v.next_cursor)), signal);
+      actionPage, signal);
   },
   get: (id: string, signal: AbortSignal) => http.get(path(id), response(id), signal),
   create: (action_type: Operation, payload: Payload, idempotencyKey: string, signal: AbortSignal) =>

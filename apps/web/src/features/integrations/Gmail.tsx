@@ -1,4 +1,4 @@
-﻿import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { createIdentityHttp, isRecord, jsonResponse, noContent } from "../../shared/identityHttp";
 import type { ProblemDetails } from "../../shared/apiResult";
@@ -42,7 +42,7 @@ export function failure(problem: ProblemDetails) {
 }
 
 export function Reconnect() {
-  return <p role="alert">Gmail access is unavailable. <Link to="/integrations">Connect or reconnect Gmail</Link></p>;
+  return <p role="alert">Gmail access is unavailable. Connect your account to search and read email. <Link to="/integrations">Connect or reconnect Gmail</Link></p>;
 }
 
 export function Gmail({ children }: { children: (connection: Connection, reload: () => void) => ReactNode }) {

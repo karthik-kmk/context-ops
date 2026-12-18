@@ -1,14 +1,13 @@
 .employee-directory {
   --directory-primary: #4338ca;
   --directory-primary-text: #fff;
-  --directory-error: #a01938;
+  --directory-error: var(--error-text);
   min-width: 0;
 }
 
 :root[data-theme="dark"] .employee-directory {
   --directory-primary: #a5b4fc;
   --directory-primary-text: #151331;
-  --directory-error: #ff9eac;
 }
 
 .content:has(.employee-directory) { max-width: 78rem; }

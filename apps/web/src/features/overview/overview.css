@@ -1,0 +1,44 @@
+﻿.content:has(.overview) { max-width: 64rem; }
+.overview-links, .overview-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 2rem;
+}
+.overview-links a, .overview-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: clamp(1rem, 2vw, 1.5rem);
+}
+.overview-links a {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: .875rem;
+}
+.overview-links a:hover { border-color: var(--accent); }
+.overview-links svg:first-child {
+  box-sizing: content-box;
+  background: var(--active);
+  color: var(--active-text);
+  padding: .7rem;
+  border-radius: .8rem;
+}
+.overview-links a:first-child { background: var(--active); color: var(--active-text); }
+.overview-links a:first-child svg:first-child { background: var(--active-text); color: var(--active); }
+.overview strong, .overview h2 { display: block; font-weight: 620; letter-spacing: -.015em; }
+.overview strong + span, .overview-panel p, .overview-panel [role=alert] {
+  display: block;
+  color: var(--muted);
+  font-size: .875rem;
+  margin-top: .25rem;
+}
+.overview-panel h2 { padding-bottom: 1rem; border-bottom: 1px solid var(--border); margin-bottom: .5rem; }
+.overview-panel li a { display: block; padding: .85rem .4rem; border-radius: .55rem; }
+.overview-panel li a:hover { background: var(--active); }
+.overview-panel strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-panel button { color: var(--active-text); text-decoration: underline; padding: .5rem; cursor: pointer; }
+@media (max-width: 60rem) {
+  .overview-links, .overview-panels { grid-template-columns: minmax(0, 1fr); margin-top: 1.25rem; gap: .75rem; }
+}

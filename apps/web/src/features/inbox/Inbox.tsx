@@ -151,7 +151,7 @@ function Mailbox() {
       <nav aria-label="Messages" className="mail-list">
         <Pages key={searchId} read={read} lost={lost}>{data =>
           data.items.length ? data.items.map(item => <Row key={item.id} item={item} selected={item.thread_id === threadId} />)
-            : <p>No messages found.</p>}
+            : <p role="status">No messages found.</p>}
         </Pages>
       </nav>
       <section className="mail-reader" aria-label="Reading pane" tabIndex={0}>

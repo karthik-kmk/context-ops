@@ -1,4 +1,4 @@
-﻿import { createIdentityHttp, isRecord, jsonResponse, noContent } from "../../shared/identityHttp";
+import { createIdentityHttp, isRecord, jsonResponse, noContent } from "../../shared/identityHttp";
 
 export type Mode = "KNOWLEDGE" | "AGENT";
 export type Conversation = {
@@ -54,6 +54,7 @@ const http = createIdentityHttp();
 const root = "/conversations";
 const cursor = (value: string | null) => value ? "?cursor=" + encodeURIComponent(value) : "";
 export const chat = {
+  recent: (signal: AbortSignal) => http.get(root + "?limit=3", page(conversation), signal),
   list: (after: string | null, signal: AbortSignal) => http.get(root + cursor(after), page(conversation), signal),
   get: (id: string, signal: AbortSignal) => http.get(root + "/" + id, jsonResponse(conversation), signal),
   create: (mode: Mode, signal: AbortSignal) =>

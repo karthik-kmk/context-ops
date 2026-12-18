@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, useNavigate, useParams } from "react-router";
 import { useAuthSession } from "../auth/AuthSession";
 import { chat, type Conversation, type Execution, type Message, type Mode, type Page } from "./api";
+import { Review } from "../actions/Review";
 import { monitor, terminal } from "./monitor";
 import { Messages } from "./Messages";
 import "./chat.css";
@@ -54,17 +55,21 @@ function Progress({ id, refresh, stop, busy }: {
   const { handleSessionProblem } = useAuthSession();
   const [state, setState] = useState<Execution>();
   const [activity, setActivity] = useState("");
+  const [decision, setDecision] = useState(0);
   const [retrying, setRetrying] = useState(false);
   useEffect(() => monitor(id, {
     state: setState, activity: setActivity, retrying: setRetrying, problem: handleSessionProblem, refresh,
-  }), [id, handleSessionProblem, refresh]);
+  }), [id, handleSessionProblem, refresh, decision]);
   return <div className="chat-row">
     <div role="status">
       {retrying && "Reconnecting… "}
       {state?.status === "AWAITING_APPROVAL" ? "Waiting for approval" : state?.status.toLowerCase().replaceAll("_", " ") ?? "Checking progress…"}
-      {state?.pending_action_id && <div>Action {state.pending_action_id}</div>}
+      {state?.pending_action_id && <Link to={"/actions/" + encodeURIComponent(state.pending_action_id)}>Action {state.pending_action_id}</Link>}
       {activity && <div>{activity}</div>}
     </div>
+    {state?.pending_action_id && state.status === "AWAITING_APPROVAL" &&
+      <Review key={state.pending_action_id} id={state.pending_action_id} execution={id}
+        onChange={() => { refresh(); setDecision(n => n + 1); }} />}
     <button disabled={busy || state?.cancel_requested || (state && terminal(state))} onClick={stop}>
       {state?.cancel_requested ? "Stop requested" : "Stop"}
     </button>

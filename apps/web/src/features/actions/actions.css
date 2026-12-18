@@ -1,0 +1,41 @@
+﻿.actions { overflow-wrap: anywhere; font-size: .95rem; min-width: 0; }
+.actions h1 { margin-bottom: 1rem; }
+.actions h2 { font-size: 1.25rem; font-weight: 620; letter-spacing: -.025em; }
+.actions a:not(.action-row) { text-decoration: underline; color: var(--active-text); }
+.action-bar, .action-row { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; margin-block: 1rem; }
+.action-card, .action-row, .action-editor {
+  margin-top: 1.25rem;
+  padding: clamp(1rem, 3vw, 1.6rem);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 1rem;
+}
+.action-row { justify-content: space-between; font-weight: 550; }
+.action-row > div { min-width: 0; }
+.action-row:hover { border-color: var(--accent); }
+.actions small, .actions dt, .actions details { color: var(--muted); font-size: .85rem; }
+.action-status { border-radius: 2rem; background: var(--active); color: var(--active-text); padding: .3rem .75rem; font-size: .84rem; }
+.actions button, .actions input, .actions textarea, .actions select {
+  border: 1px solid var(--border);
+  border-radius: .6rem;
+  padding: .55rem .85rem;
+  background: var(--surface);
+  font-size: .9rem;
+}
+.actions button, .actions summary { cursor: pointer; font-weight: 550; }
+.actions button:hover { border-color: var(--accent); }
+.actions button:disabled { cursor: default; opacity: .65; }
+.actions .action-primary { background: var(--active-text); color: var(--active); }
+.action-editor label, .action-editor fieldset { display: grid; gap: .5rem; margin-top: .75rem; min-width: 0; }
+.action-editor :is(input, textarea, select) { border-color: var(--control-border); width: 100%; min-width: 0; }
+.actions dl { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: .8rem; margin-block: 1.25rem; }
+.action-field { display: contents; }
+.actions dd { white-space: pre-wrap; unicode-bidi: plaintext; }
+.action-confirm, .action-outcome:not(:empty) { margin-top: 1rem; background: var(--background); border-radius: .8rem; padding: 1rem; }
+.action-confirm legend { font-weight: 600; }
+.chat .action-card { max-height: 42dvh; overflow: auto; flex: 1 0 100%; margin: 0; }
+@media (max-width: 42rem) {
+  .actions dl { display: block; }
+  .actions dd { margin-bottom: .75rem; }
+  .main-content:has(.actions) { min-width: 0; padding: 1rem; }
+}

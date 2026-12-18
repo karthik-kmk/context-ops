@@ -13,6 +13,7 @@ export function AppShell({ user, onLogout }: { user: UserResponse; onLogout: () 
           <NavLink className="nav-link" to="/overview" end>Overview</NavLink>
           <NavLink className="nav-link" to="/chat">Chat</NavLink>
           <NavLink className="nav-link" to="/inbox">Inbox</NavLink>
+          <NavLink className="nav-link" to="/actions">Actions</NavLink>
           <NavLink className="nav-link" to="/integrations">Integrations</NavLink>
           <NavLink className="nav-link" to="/knowledge">Knowledge</NavLink>
           {user.role === "ADMIN" && <NavLink className="nav-link" to="/admin/employees">Employees</NavLink>}

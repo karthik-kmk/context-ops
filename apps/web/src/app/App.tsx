@@ -18,6 +18,7 @@ import { unavailableDocumentService } from "../features/knowledge/documentServic
 import type { DocumentService } from "../features/knowledge/documentService";
 import { Overview } from "../features/overview/Overview";
 
+const Actions = lazy(() => import("../features/actions/Actions"));
 const Inbox = lazy(() => import("../features/inbox/Inbox"));
 const Integrations = lazy(() => import("../features/integrations/Integrations"));
 const Chat = lazy(() => import("../features/chat/Chat"));
@@ -119,6 +120,7 @@ export function App({
           <Route element={<ProtectedShell />}>
             <Route index element={<Navigate replace to="/overview" />} />
             <Route path="overview" element={<Overview />} />
+            <Route path="actions/:actionId?" element={<Suspense fallback="Loading actions…"><Actions /></Suspense>} />
             <Route path="integrations" element={<Suspense fallback="Loading integrations…"><Integrations /></Suspense>} />
             <Route path="inbox/:threadId?" element={<Suspense fallback="Loading inbox…"><Inbox /></Suspense>} />
             <Route path="chat/:conversationId?" element={<Suspense fallback="Loading chat…"><Chat /></Suspense>} />

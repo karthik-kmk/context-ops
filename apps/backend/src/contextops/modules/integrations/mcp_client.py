@@ -24,6 +24,7 @@ from gmail_read.contracts import (
     Thread,
 )
 from gmail_read.provider import OVERALL
+from gmail_read.writes import WRITE_TOOLS
 
 from .gmail import Tokens
 from .grants import GrantIssuer
@@ -60,6 +61,8 @@ class RequestTransport(httpx.AsyncBaseTransport):
     grant: SecretStr
     token: SecretStr
 
+    called: bool = False
+
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url != httpx.URL(ENDPOINT) or request.method != "POST":
             raise ValueError("Unexpected MCP destination")
@@ -67,6 +70,9 @@ class RequestTransport(httpx.AsyncBaseTransport):
         request.headers.pop("cookie", None)
         request.headers["X-Request-ID"] = str(uuid4())
         if method == "tools/call":
+            if self.called:
+                raise PermissionError("Duplicate tool invocation")
+            self.called = True
             request.headers["Authorization"] = "Bearer " + self.grant.get_secret_value()
             request.headers["X-Gmail-Access-Token"] = self.token.get_secret_value()
         elif method in ("initialize", "notifications/initialized", "tools/list"):
@@ -80,6 +86,22 @@ class RequestTransport(httpx.AsyncBaseTransport):
         finally:
             request.headers.pop("Authorization", None)
             request.headers.pop("X-Gmail-Access-Token", None)
+
+
+async def discover(session: ClientSession) -> None:
+    listing = await session.list_tools()
+    expected = TOOLS | WRITE_TOOLS
+    if listing.nextCursor is not None or sorted(
+        t.name for t in listing.tools
+    ) != sorted(expected):
+        raise ValueError("Unexpected MCP tools")
+    for tool in listing.tools:
+        params, result = expected[tool.name]
+        if (
+            tool.inputSchema != params.model_json_schema()
+            or tool.outputSchema != result.model_json_schema()
+        ):
+            raise ValueError("Unexpected MCP schema")
 
 
 @dataclass(frozen=True, repr=False)
@@ -103,6 +125,10 @@ class MailClient:
         grant: SecretStr,
         access: Access,
     ) -> Message | Page | Conversation | Error:
+        if operation not in TOOLS:
+            raise AuthError(
+                502, "GMAIL_INVALID_RESPONSE", "Invalid mail service response."
+            )
         transport = RequestTransport(self.pool, self.discovery, grant, access.token)
         try:
             async with httpx.AsyncClient(
@@ -113,18 +139,7 @@ class MailClient:
                 ) as streams:
                     async with ClientSession(streams[0], streams[1]) as session:
                         await session.initialize()
-                        listing = await session.list_tools()
-                        if listing.nextCursor is not None or sorted(
-                            t.name for t in listing.tools
-                        ) != sorted(TOOLS):
-                            raise ValueError
-                        for tool in listing.tools:
-                            params, result = TOOLS[tool.name]
-                            if (
-                                tool.inputSchema != params.model_json_schema()
-                                or tool.outputSchema != result.model_json_schema()
-                            ):
-                                raise ValueError
+                        await discover(session)
                         reply = await session.call_tool(operation, args)
                         payload = json.dumps(reply.structuredContent)
                         if reply.isError:

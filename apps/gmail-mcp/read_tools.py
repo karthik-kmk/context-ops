@@ -8,11 +8,12 @@ import httpx
 from gmail_read.contracts import TOOLS, Error, Failure, Get, Search, Thread
 from gmail_read.mail import Summary
 from gmail_read.provider import OVERALL, ProviderError, Read, private_read
+from gmail_read.writes import WRITE_TOOLS
+from grants import Verifier
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, Tool
 from pydantic import SecretStr
-
-from grants import Verifier
+from write_tools import write
 
 
 def wire(item: Summary) -> dict[str, Any]:
@@ -76,12 +77,22 @@ def register(
                 inputSchema=params.model_json_schema(),
                 outputSchema=result.model_json_schema(),
             )
-            for name, (params, result) in TOOLS.items()
+            for name, (params, result) in (TOOLS | WRITE_TOOLS).items()
         ]
 
     async def call(name: str, arguments: dict[str, Any]) -> CallToolResult:
         deadline = asyncio.get_running_loop().time() + OVERALL
         request = sdk.request_context.request
+        if request is not None and name in WRITE_TOOLS:
+            return await write(
+                verifier,
+                transport,
+                name,
+                arguments,
+                request.headers["authorization"][7:],
+                request.headers["x-gmail-access-token"],
+                deadline,
+            )
         if request is None or name not in TOOLS:
             return failure("INVALID_TOOL", "Unsupported tool.")
         params, result = TOOLS[name]

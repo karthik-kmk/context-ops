@@ -17,6 +17,7 @@ param(
     [switch]$RealOllama,
     [string]$RetrievalImage,
     [switch]$GraphVerification,
+    [switch]$WriteGrantVerification,
     [switch]$ActionVerification,
     [switch]$AgentVerification,
     [switch]$ChatVerification,
@@ -209,6 +210,17 @@ $passwordKeys = @('POSTGRES_PASSWORD', 'CONTEXTOPS_MIGRATOR_PASSWORD', 'CONTEXTO
                   'CONTEXTOPS_WORKER_PASSWORD', 'CONTEXTOPS_MAINTENANCE_PASSWORD')
 if ($GraphVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_CHECKPOINTER_PASSWORD' }
 if ($ActionVerification -or $DeliveryVerification -or $ChatVerification -or $AgentVerification) { $passwordKeys += 'CONTEXTOPS_DISPATCHER_PASSWORD' }
+if ($WriteGrantVerification) {
+    $passwordKeys += 'CONTEXTOPS_MCP_PASSWORD'
+    # Use the local development image with current sources mounted read-only.
+    $override = $override.Replace('  backend-dev:', @"
+  backend-dev:
+    image: contextops-backend-dev:latest
+"@).Replace('      CONTEXTOPS_ENV: test', @"
+      PYTHONPATH: /app/src:/app/mcp
+      CONTEXTOPS_ENV: test
+"@)
+}
 $originalPasswords = @{}
 
 try {
@@ -233,6 +245,11 @@ try {
     }
     Invoke-TransactionCompose run --rm flyway validate
     Invoke-TransactionCompose run --rm flyway info
+    if ($WriteGrantVerification) {
+        Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
+        Invoke-TransactionCompose --profile dev run --rm --no-deps -e CONTEXTOPS_WORKER_PASSWORD -e CONTEXTOPS_MCP_PASSWORD -v ./apps/backend/src:/app/src:ro -v ./apps/backend/tests:/app/tests:ro -v ./apps/gmail-mcp:/app/mcp:ro backend-dev pytest -q -p no:cacheprovider --tb=short tests/integration/test_write_grants.py
+        return
+    }
     if ($ActionVerification) {
         Invoke-TransactionCompose exec -T postgres psql -X -U contextops_admin -d contextops -v ON_ERROR_STOP=1 -f /verification/seed_security_disposable.sql
         Invoke-TransactionCompose --profile dev build backend-dev

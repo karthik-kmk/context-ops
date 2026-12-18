@@ -8,14 +8,13 @@ from pathlib import Path
 
 import httpx
 import uvicorn
+from grants import PostgresLedger, Verifier
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from read_tools import register
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
-
-from grants import PostgresLedger, Verifier
-from read_tools import register
 
 
 class Discovery:
@@ -70,7 +69,7 @@ class Discovery:
             async with asyncio.timeout(5):
                 async for chunk in request.stream():
                     body.extend(chunk)
-                    if len(body) > 65536:
+                    if len(body) > 512 * 1024:
                         raise ValueError
             data = json.loads(body.decode())
             if not isinstance(data, dict) or data.get("method") not in (

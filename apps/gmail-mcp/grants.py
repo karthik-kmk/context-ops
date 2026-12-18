@@ -10,11 +10,11 @@ import jwt
 import psycopg
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from gmail_read.writes import WRITES, Email, MessageID, WriteName, payload_hash
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class ReadGrant(BaseModel):
-    # Extra fields, including future action/version/key claims, fail closed.
+class Claims(BaseModel):
     model_config = ConfigDict(
         extra="forbid", strict=True, frozen=True, hide_input_in_errors=True
     )
@@ -26,7 +26,6 @@ class ReadGrant(BaseModel):
     connection_id: UUID
     connection_version: int = Field(gt=0, le=2147483647)
     execution_id: UUID | None
-    operation: Literal["search_emails", "get_email", "get_email_thread"]
     jti: UUID
     iat: int
     exp: int
@@ -34,12 +33,25 @@ class ReadGrant(BaseModel):
     payload_hash: str = Field(pattern="^[0-9a-f]{64}$")
 
 
+class ReadGrant(Claims):
+    operation: Literal["search_emails", "get_email", "get_email_thread"]
+
+
+class WriteGrant(Claims):
+    operation: WriteName
+    action_id: UUID
+    action_version_id: UUID
+    operation_key: UUID
+    rfc_message_id: MessageID
+    approval_expires_at: int
+
+
 class Ledger(Protocol):
-    async def consume(self, grant: ReadGrant) -> None: ...
+    async def consume(self, grant: ReadGrant | WriteGrant) -> None: ...
 
 
 class PostgresLedger:
-    async def consume(self, grant: ReadGrant) -> None:
+    async def consume(self, grant: ReadGrant | WriteGrant) -> None:
         async with await psycopg.AsyncConnection.connect(
             host="postgres",
             dbname="contextops",
@@ -55,8 +67,8 @@ class PostgresLedger:
                 """
                 INSERT INTO integrations.mcp_execution_grants
                 (jti,tenant_id,user_id,connection_id,connection_version,execution_id,
-                 operation,payload_hash,issued_at,expires_at,consumed_at)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s),to_timestamp(%s),statement_timestamp())
+                 action_id,operation,payload_hash,issued_at,expires_at,consumed_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s),to_timestamp(%s),statement_timestamp())
             """,
                 (
                     grant.jti,
@@ -65,6 +77,7 @@ class PostgresLedger:
                     grant.connection_id,
                     grant.connection_version,
                     grant.execution_id,
+                    grant.action_id if isinstance(grant, WriteGrant) else None,
                     grant.operation,
                     bytes.fromhex(grant.payload_hash),
                     grant.iat,
@@ -88,6 +101,23 @@ class Verifier:
         operation: str,
         normalized: dict[str, str | int | None],
     ) -> None:
+        await self._consume(signed, token, operation, normalized)
+
+    async def authorize_write(
+        self, signed: str, token: str, operation: str, email: Email
+    ) -> WriteGrant:
+        grant = await self._consume(signed, token, operation, email)
+        if not isinstance(grant, WriteGrant):
+            raise PermissionError
+        return grant
+
+    async def _consume(
+        self,
+        signed: str,
+        token: str,
+        operation: str,
+        normalized: dict[str, str | int | None] | Email,
+    ) -> ReadGrant | WriteGrant:
         try:
             claims = jwt.decode(
                 signed,
@@ -96,10 +126,23 @@ class Verifier:
                 issuer="contextops-backend",
                 audience="contextops-gmail-mcp",
             )
-            grant = ReadGrant.model_validate_json(json.dumps(claims))
-            payload = json.dumps(
-                normalized, sort_keys=True, separators=(",", ":"), allow_nan=False
-            )
+            grant: ReadGrant | WriteGrant
+            if isinstance(normalized, Email):
+                grant = WriteGrant.model_validate_json(json.dumps(claims))
+                if grant.approval_expires_at <= time.time():
+                    raise ValueError
+                digest = payload_hash(
+                    WRITES[grant.operation],
+                    grant.connection_id,
+                    grant.connection_version,
+                    normalized.model_dump(exclude_none=True),
+                )
+            else:
+                grant = ReadGrant.model_validate_json(json.dumps(claims))
+                payload = json.dumps(
+                    normalized, sort_keys=True, separators=(",", ":"), allow_nan=False
+                )
+                digest = sha256(payload.encode()).hexdigest()
             if (
                 not token
                 or grant.sub != grant.user_id
@@ -109,11 +152,10 @@ class Verifier:
                 or not compare_digest(
                     grant.access_token_fingerprint, sha256(token.encode()).hexdigest()
                 )
-                or not compare_digest(
-                    grant.payload_hash, sha256(payload.encode()).hexdigest()
-                )
             ):
                 raise ValueError
+            if not compare_digest(grant.payload_hash, digest):
+                raise PermissionError("Payload hash mismatch")
         except (jwt.PyJWTError, ValueError, TypeError, OverflowError, RecursionError):
             raise PermissionError("Invalid execution grant") from None
         try:
@@ -125,3 +167,4 @@ class Verifier:
             raise PermissionError("Grant ledger unavailable") from None
         if time.time() >= grant.exp:
             raise PermissionError("Expired execution grant")
+        return grant
